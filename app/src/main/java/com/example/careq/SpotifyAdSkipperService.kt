@@ -2,36 +2,23 @@ package com.example.careq
 
 import android.app.Notification
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
-import android.os.Handler
-import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
-import android.view.KeyEvent
-import rikka.shizuku.Shizuku
 
 class SpotifyAdSkipperService : NotificationListenerService() {
 
     companion object {
         var isSkipperEnabled: Boolean = true
         private val SPOTIFY_PACKAGES = setOf("com.spotify.music", "com.spotify.lite")
-        private val AD_KEYWORDS = listOf(
-            "advertisement",
-            "iklan",
-            "spotify free",
-            "sponsored"
-        )
+        private val AD_KEYWORDS = listOf("advertisement", "iklan", "spotify free", "sponsored")
     }
 
-    private var isMutedByAd = false
-    private var lastSkipTimestamp = 0L
-    private val handler = Handler(Looper.getMainLooper())
+    private var lastTriggerTime = 0L
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (!isSkipperEnabled || sbn == null) return
@@ -55,9 +42,23 @@ class SpotifyAdSkipperService : NotificationListenerService() {
         val isAd = detectSpotifyAd(title, text, subText, metaTitle, metaArtist, durationMs)
 
         if (isAd) {
-            handleAdDetected(pkg, controller)
+            val now = System.currentTimeMillis()
+            if (now - lastTriggerTime < 5000L) return
+            lastTriggerTime = now
+
+            if (SpotifyForceStopService.instance != null) {
+                Log.d("SpotifyAdSkipper", "Iklan terdeteksi -> Jalankan Auto Force-Stop bawaan")
+                SpotifyForceStopService.triggerForceStopAndRestart(this, pkg)
+            } else {
+                // Fallback mute jika izin Accessibility belum diaktifkan
+                val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+                controller?.transportControls?.skipToNext()
+            }
         } else if (title.isNotEmpty() || metaTitle.isNotEmpty()) {
-            restoreAudioAfterAd()
+            SpotifyForceStopService.unmuteAudio(this)
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
         }
     }
 
@@ -74,71 +75,5 @@ class SpotifyAdSkipperService : NotificationListenerService() {
         if (title.equals("Spotify", ignoreCase = true) && text.isEmpty()) return true
         if (durationMs in 1L..31000L && metaArtist.isEmpty()) return true
         return false
-    }
-
-    private fun handleAdDetected(spotifyPackage: String, controller: MediaController?) {
-        val now = System.currentTimeMillis()
-        if (now - lastSkipTimestamp < 4000L) return
-        lastSkipTimestamp = now
-
-        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-
-        // Jika Shizuku aktif & diizinkan -> Force-Stop Spotify langsung lewat Shizuku
-        if (hasShizukuPermission()) {
-            Log.d("SpotifyAdSkipper", "Iklan terdeteksi -> Force-stop via Shizuku")
-            runShizukuCommand("am force-stop $spotifyPackage")
-
-            handler.postDelayed({
-                val launchIntent = packageManager.getLaunchIntentForPackage(spotifyPackage)
-                launchIntent?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                if (launchIntent != null) {
-                    startActivity(launchIntent)
-                }
-
-                handler.postDelayed({
-                    audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
-                    audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
-                }, 900L)
-            }, 500L)
-            return
-        }
-
-        // Fallback jika Shizuku belum nyala: mute suara + skip
-        if (!isMutedByAd) {
-            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
-            isMutedByAd = true
-        }
-        controller?.transportControls?.skipToNext()
-    }
-
-    private fun restoreAudioAfterAd() {
-        if (!isMutedByAd) return
-        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
-        isMutedByAd = false
-    }
-
-    private fun hasShizukuPermission(): Boolean {
-        return try {
-            Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun runShizukuCommand(command: String) {
-        try {
-            val method = Shizuku::class.java.getDeclaredMethod(
-                "newProcess",
-                Array<String>::class.java,
-                Array<String>::class.java,
-                String::class.java
-            )
-            method.isAccessible = true
-            val process = method.invoke(null, arrayOf("sh", "-c", command), null, null) as Process
-            process.waitFor()
-        } catch (e: Exception) {
-            Log.e("SpotifyAdSkipper", "Gagal eksekusi Shizuku: ${e.message}")
-        }
     }
 }
