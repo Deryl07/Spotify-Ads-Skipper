@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Spotify Skipper + EQ</string>
+    <string name="accessibility_service_description">Mesin bawaan untuk menutup paksa iklan Spotify otomatis tanpa aplikasi Shizuku.</string>
+</resources>
