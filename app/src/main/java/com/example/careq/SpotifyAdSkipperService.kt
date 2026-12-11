@@ -6,9 +6,13 @@ import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
+import android.os.Handler
+import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import android.view.KeyEvent
+import kotlin.concurrent.thread
 
 class SpotifyAdSkipperService : NotificationListenerService() {
 
@@ -16,9 +20,57 @@ class SpotifyAdSkipperService : NotificationListenerService() {
         var isSkipperEnabled: Boolean = true
         private val SPOTIFY_PACKAGES = setOf("com.spotify.music", "com.spotify.lite")
         private val AD_KEYWORDS = listOf("advertisement", "iklan", "spotify free", "sponsored")
-    }
 
-    private var lastTriggerTime = 0L
+        @Volatile
+        private var lastSkipTimestamp = 0L
+
+        fun skipNow(context: Context, specificPackage: String? = null) {
+            val now = System.currentTimeMillis()
+            if (now - lastSkipTimestamp < 2500L) return
+            lastSkipTimestamp = now
+
+            val pkg = specificPackage ?: when {
+                context.packageManager.getLaunchIntentForPackage("com.spotify.music") != null -> "com.spotify.music"
+                context.packageManager.getLaunchIntentForPackage("com.spotify.lite") != null -> "com.spotify.lite"
+                else -> "com.spotify.music"
+            }
+
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+            if (ShizukuAutoHelper.hasShizukuPermission()) {
+                thread {
+                    // 1. Mute sepersekian detik agar transisi bersih
+                    audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+
+                    // 2. Matikan iklan seketika & bangunkan service audio Spotify di background (~400ms total)
+                    val cmd = """
+                        am force-stop $pkg
+                        sleep 0.12
+                        am start-foreground-service -n $pkg/com.spotify.music.libs.mediabrowserservice.SpotifyMediaBrowserService >/dev/null 2>&1 || am startservice -n $pkg/com.spotify.music.libs.mediabrowserservice.SpotifyMediaBrowserService >/dev/null 2>&1 || true
+                        sleep 0.25
+                        cmd media_session dispatch play >/dev/null 2>&1 || input keyevent 126
+                    """.trimIndent()
+
+                    ShizukuAutoHelper.runShellCommand(cmd)
+
+                    // 3. Kembalikan volume & cek apakah musik sudah jalan di background
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+                        if (!audioManager.isMusicActive) {
+                            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
+                            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
+                        }
+                        Log.d("SpotifyAdSkipper", "Iklan di-skip bersih di background (~400ms)")
+                    }, 150L)
+                }
+            } else {
+                // Fallback jika Shizuku belum aktif
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+                audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT))
+                audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT))
+            }
+        }
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (!isSkipperEnabled || sbn == null) return
@@ -42,21 +94,8 @@ class SpotifyAdSkipperService : NotificationListenerService() {
         val isAd = detectSpotifyAd(title, text, subText, metaTitle, metaArtist, durationMs)
 
         if (isAd) {
-            val now = System.currentTimeMillis()
-            if (now - lastTriggerTime < 5000L) return
-            lastTriggerTime = now
-
-            if (SpotifyForceStopService.instance != null) {
-                Log.d("SpotifyAdSkipper", "Iklan terdeteksi -> Jalankan Auto Force-Stop bawaan")
-                SpotifyForceStopService.triggerForceStopAndRestart(this, pkg)
-            } else {
-                // Fallback mute jika izin Accessibility belum diaktifkan
-                val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
-                controller?.transportControls?.skipToNext()
-            }
+            skipNow(applicationContext, pkg)
         } else if (title.isNotEmpty() || metaTitle.isNotEmpty()) {
-            SpotifyForceStopService.unmuteAudio(this)
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
         }
