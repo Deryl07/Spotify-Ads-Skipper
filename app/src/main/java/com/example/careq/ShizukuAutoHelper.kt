@@ -15,6 +15,7 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
+import rikka.shizuku.ShizukuProvider
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -55,6 +56,23 @@ object ShizukuAutoHelper {
         }
     }
 
+    /**
+     * Memaksa meminta ulang binder ke layanan Shizuku jika koneksi awal sempat tertunda
+     */
+    fun forceRequestBinder(context: Context) {
+        if (isShizukuRunning()) return
+        try {
+            val method = ShizukuProvider::class.java.getDeclaredMethod("requestBinder", Context::class.java)
+            method.isAccessible = true
+            method.invoke(null, context.applicationContext)
+        } catch (_: Exception) {
+            try {
+                ShizukuProvider.requestBinderForNonProviderProcess(context.applicationContext)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun isNotificationListenerEnabled(context: Context): Boolean {
         val cn = ComponentName(context, SpotifyAdSkipperService::class.java)
         val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
@@ -66,34 +84,11 @@ object ShizukuAutoHelper {
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
-    fun isWirelessDebuggingEnabled(context: Context): Boolean {
-        return try {
-            Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
-        } catch (_: Exception) {
-            false
-        }
-    }
-
     fun openShizukuApp(context: Context): Boolean {
         val launchIntent = context.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE) ?: return false
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(launchIntent)
         return true
-    }
-
-    fun openWirelessDebuggingOrDevSettings(context: Context) {
-        try {
-            // Langsung buka Opsi Developer agar Wireless Debugging tinggal 1 ketuk
-            val devIntent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(devIntent)
-        } catch (_: Exception) {
-            val settingsIntent = Intent(Settings.ACTION_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(settingsIntent)
-        }
     }
 
     fun requestIgnoreBatteryOptimization(context: Context) {
@@ -107,9 +102,6 @@ object ShizukuAutoHelper {
         }
     }
 
-    /**
-     * Auto-download Shizuku APK resmi terbaru dari GitHub RikkaApps & langsung buka installer
-     */
     fun downloadAndInstallShizuku(
         context: Context,
         onProgress: (String) -> Unit,
@@ -204,9 +196,6 @@ object ShizukuAutoHelper {
         context.startActivity(installIntent)
     }
 
-    /**
-     * Eksekusi perintah shell di background lewat Shizuku tanpa membuka UI apa pun
-     */
     fun runShellCommand(command: String): Boolean {
         if (!hasShizukuPermission()) return false
         return try {
