@@ -12,6 +12,8 @@ object CarEqManager {
     var isLoudnessEnabled: Boolean = true
         private set
 
+    var onStateChanged: (() -> Unit)? = null
+
     private val activeEffects = ConcurrentHashMap<Int, DynamicsProcessing>()
 
     // 33 Band Frekuensi (Hz) sesuai layar Head Unit
@@ -30,13 +32,14 @@ object CarEqManager {
         7f, 8f, 5f, 7f, 1f, 8f, 8f, 12f, 8f
     )
 
-    // Kurva tambahan Loudness (Post-EQ 5-Band: ekstra bass bawah & kilau treble atas)
+    // Kurva tambahan Loudness (Post-EQ 5-Band)
     private val LOUDNESS_FREQS = floatArrayOf(40f, 80f, 1000f, 8000f, 14000f)
     private val LOUDNESS_GAINS = floatArrayOf(4.5f, 3.5f, 0f, 2.5f, 4.0f)
 
     fun enableGlobalEq() {
         isEqEnabled = true
         attachToSession(0)
+        onStateChanged?.invoke()
     }
 
     fun disableAllEq() {
@@ -50,6 +53,7 @@ object CarEqManager {
             }
         }
         activeEffects.clear()
+        onStateChanged?.invoke()
     }
 
     fun setLoudness(enabled: Boolean) {
@@ -61,10 +65,10 @@ object CarEqManager {
                 Log.e("CarEqManager", "Error updating loudness: ${e.message}")
             }
         }
+        onStateChanged?.invoke()
     }
 
     private fun applyLoudnessToInstance(dp: DynamicsProcessing, enabled: Boolean) {
-        // Saat Loudness ON, input gain naik agar lebih padat & nendang (tetap dijaga limiter)
         dp.setInputGainAllChannelsTo(if (enabled) -2.5f else -6.0f)
 
         for (i in LOUDNESS_FREQS.indices) {
@@ -82,14 +86,14 @@ object CarEqManager {
             val bandCount = FREQUENCIES.size
             val config = DynamicsProcessing.Config.Builder(
                 DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                2,                      // Stereo
-                true,                   // preEqInUse (33-Band Utama)
+                2,
+                true,
                 bandCount,
-                false,                  // mbcInUse
+                false,
                 0,
-                true,                   // postEqInUse (Lapisan Loudness)
+                true,
                 LOUDNESS_FREQS.size,
-                true                    // limiterInUse (Anti pecah / clipping)
+                true
             ).build()
 
             val dp = DynamicsProcessing(Int.MAX_VALUE, sessionId, config)
