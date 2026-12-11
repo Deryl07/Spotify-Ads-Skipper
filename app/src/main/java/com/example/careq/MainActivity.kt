@@ -1,10 +1,13 @@
 package com.example.careq
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
@@ -15,9 +18,12 @@ import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var statusText: TextView
-    private lateinit var toggleButton: Button
-    private var isActive = false
+    private lateinit var eqStatusText: TextView
+    private lateinit var eqToggleButton: Button
+    private lateinit var skipperStatusText: TextView
+    private lateinit var skipperPermButton: Button
+    private lateinit var skipperToggleButton: Button
+    private var isEqActive = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,28 +46,52 @@ class MainActivity : AppCompatActivity() {
             setPadding(48, 48, 48, 48)
         }
 
-        statusText = TextView(this).apply {
-            textSize = 20f
+        eqStatusText = TextView(this).apply {
+            textSize = 18f
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 32)
+            setPadding(0, 0, 0, 16)
         }
 
-        toggleButton = Button(this).apply {
+        eqToggleButton = Button(this).apply {
             setOnClickListener {
-                if (isActive) {
-                    stopEqService()
-                } else {
-                    startEqService()
-                }
+                if (isEqActive) stopEqService() else startEqService()
             }
         }
 
-        layout.addView(statusText)
-        layout.addView(toggleButton)
+        skipperStatusText = TextView(this).apply {
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setPadding(0, 48, 0, 16)
+        }
+
+        skipperPermButton = Button(this).apply {
+            text = "Buka Izin Notifikasi (Wajib untuk Spotify)"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+        }
+
+        skipperToggleButton = Button(this).apply {
+            setOnClickListener {
+                SpotifyAdSkipperService.isSkipperEnabled = !SpotifyAdSkipperService.isSkipperEnabled
+                updateUi()
+            }
+        }
+
+        layout.addView(eqStatusText)
+        layout.addView(eqToggleButton)
+        layout.addView(skipperStatusText)
+        layout.addView(skipperPermButton)
+        layout.addView(skipperToggleButton)
         setContentView(layout)
 
-        // Otomatis menyalakan EQ begitu aplikasi dibuka
+        // Otomatis nyalakan 33-Band EQ saat APK dibuka
         startEqService()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateUi()
     }
 
     private fun startEqService() {
@@ -69,7 +99,7 @@ class MainActivity : AppCompatActivity() {
             action = EqForegroundService.ACTION_START
         }
         ContextCompat.startForegroundService(this, intent)
-        isActive = true
+        isEqActive = true
         updateUi()
     }
 
@@ -78,17 +108,32 @@ class MainActivity : AppCompatActivity() {
             action = EqForegroundService.ACTION_STOP
         }
         startService(intent)
-        isActive = false
+        isEqActive = false
         updateUi()
     }
 
+    private fun isNotificationServiceEnabled(): Boolean {
+        val cn = ComponentName(this, SpotifyAdSkipperService::class.java)
+        val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
+        return !TextUtils.isEmpty(flat) && flat.contains(cn.flattenToString())
+    }
+
     private fun updateUi() {
-        if (isActive) {
-            statusText.text = "Status EQ: MENYALA (33-Band Active)"
-            toggleButton.text = "Matikan EQ"
+        if (isEqActive) {
+            eqStatusText.text = "33-Band EQ: MENYALA"
+            eqToggleButton.text = "Matikan EQ"
         } else {
-            statusText.text = "Status EQ: MATI (Normal)"
-            toggleButton.text = "Nyalakan EQ"
+            eqStatusText.text = "33-Band EQ: MATI"
+            eqToggleButton.text = "Nyalakan EQ"
         }
+
+        val hasPerm = isNotificationServiceEnabled()
+        val active = SpotifyAdSkipperService.isSkipperEnabled
+        skipperStatusText.text = when {
+            !hasPerm -> "Spotify Skipper: IZIN NOTIFIKASI BELUM AKTIF"
+            active -> "Spotify Skipper: MENYALA"
+            else -> "Spotify Skipper: MATI"
+        }
+        skipperToggleButton.text = if (active) "Matikan Skipper" else "Nyalakan Skipper"
     }
 }
