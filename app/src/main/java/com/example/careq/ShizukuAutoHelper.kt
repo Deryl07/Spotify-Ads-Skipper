@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -14,6 +15,7 @@ import android.text.TextUtils
 import android.util.Log
 import androidx.core.content.FileProvider
 import org.json.JSONObject
+import rikka.shizuku.BinderContainer
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuProvider
 import java.io.File
@@ -24,7 +26,12 @@ import kotlin.concurrent.thread
 object ShizukuAutoHelper {
 
     const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
+    private val SHIZUKU_PROVIDER_URI = Uri.parse("content://moe.shizuku.privileged.api.shizuku")
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    var lastBinderDiagnostic: String = ""
+        private set
 
     fun isShizukuInstalled(context: Context): Boolean {
         return try {
@@ -57,18 +64,66 @@ object ShizukuAutoHelper {
     }
 
     /**
-     * Memaksa meminta ulang binder ke layanan Shizuku jika koneksi awal sempat tertunda
+     * Meminta binder resmi langsung ke ContentProvider Shizuku secara sinkron (panggil dari background thread)
      */
-    fun forceRequestBinder(context: Context) {
-        if (isShizukuRunning()) return
-        try {
-            val method = ShizukuProvider::class.java.getDeclaredMethod("requestBinder", Context::class.java)
-            method.isAccessible = true
-            method.invoke(null, context.applicationContext)
-        } catch (_: Exception) {
-            try {
-                ShizukuProvider.requestBinderForNonProviderProcess(context.applicationContext)
-            } catch (_: Exception) {
+    fun requestBinderSync(context: Context): Boolean {
+        if (isShizukuRunning()) {
+            lastBinderDiagnostic = ""
+            return true
+        }
+        val appContext = context.applicationContext
+        return try {
+            val reply = appContext.contentResolver.call(
+                SHIZUKU_PROVIDER_URI,
+                ShizukuProvider.METHOD_SEND_BINDER,
+                null,
+                Bundle()
+            )
+            if (reply == null) {
+                lastBinderDiagnostic = "Shizuku belum merespons (pastikan Shizuku sudah Start)"
+                return false
+            }
+
+            reply.classLoader = BinderContainer::class.java.classLoader
+            val container: BinderContainer? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                reply.getParcelable(ShizukuProvider.EXTRA_BINDER, BinderContainer::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                reply.getParcelable(ShizukuProvider.EXTRA_BINDER)
+            }
+
+            val binder = container?.binder
+            if (binder != null && binder.pingBinder()) {
+                mainHandler.post {
+                    Shizuku.onBinderReceived(binder, appContext.packageName)
+                }
+                lastBinderDiagnostic = ""
+                Log.d("ShizukuAutoHelper", "Binder Shizuku berhasil diterima!")
+                true
+            } else {
+                lastBinderDiagnostic = "Service Shizuku di dalam aplikasi belum menyala (tekan Start di Shizuku)"
+                false
+            }
+        } catch (e: Exception) {
+            lastBinderDiagnostic = "Gagal hubung ke Shizuku: ${e.javaClass.simpleName}"
+            Log.e("ShizukuAutoHelper", "requestBinderSync error: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * Versi async untuk dipanggil dari UI / Activity
+     */
+    fun requestBinderAsync(context: Context, onComplete: ((Boolean) -> Unit)? = null) {
+        if (isShizukuRunning()) {
+            onComplete?.invoke(true)
+            return
+        }
+        val appContext = context.applicationContext
+        thread {
+            val ok = requestBinderSync(appContext)
+            if (onComplete != null) {
+                mainHandler.post { onComplete(ok) }
             }
         }
     }
