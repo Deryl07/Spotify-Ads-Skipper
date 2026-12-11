@@ -44,6 +44,22 @@ object CarEqManager {
 
     fun disableAllEq() {
         isEqEnabled = false
+        releaseAllInstances()
+        onStateChanged?.invoke()
+    }
+
+    fun refreshGlobalEq() {
+        if (!isEqEnabled) return
+        val previousSessions = activeEffects.keys.toList()
+        releaseAllInstances()
+        attachToSession(0)
+        previousSessions.filter { it != 0 }.forEach { sessionId ->
+            attachToSession(sessionId)
+        }
+        Log.d("CarEqManager", "EQ di-refresh otomatis setelah perubahan output Bluetooth/Audio")
+    }
+
+    private fun releaseAllInstances() {
         activeEffects.values.forEach { dp ->
             try {
                 dp.enabled = false
@@ -53,7 +69,6 @@ object CarEqManager {
             }
         }
         activeEffects.clear()
-        onStateChanged?.invoke()
     }
 
     fun setLoudness(enabled: Boolean) {
