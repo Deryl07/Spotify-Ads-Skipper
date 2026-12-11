@@ -9,11 +9,12 @@
     <queries>
         <package android:name="com.spotify.music" />
         <package android:name="com.spotify.lite" />
+        <package android:name="moe.shizuku.privileged.api" />
     </queries>
 
     <application
         android:allowBackup="true"
-        android:label="Spotify Ads Skipper + EQ"
+        android:label="Spotify Skipper + EQ"
         android:supportsRtl="true"
         android:theme="@style/Theme.MaterialComponents.DayNight.NoActionBar">
 
@@ -26,13 +27,11 @@
             </intent-filter>
         </activity>
 
-        <!-- Service 33-Band EQ -->
         <service
             android:name=".EqForegroundService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <!-- Service Pemantau & Skipper Iklan Spotify -->
         <service
             android:name=".SpotifyAdSkipperService"
             android:exported="true"
@@ -43,7 +42,6 @@
             </intent-filter>
         </service>
 
-        <!-- Receiver Audio Session untuk EQ -->
         <receiver
             android:name=".AudioSessionReceiver"
             android:exported="true">
