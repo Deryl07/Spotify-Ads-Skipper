@@ -5,12 +5,18 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -25,6 +31,43 @@ class EqForegroundService : Service() {
         const val ACTION_TOGGLE = "ACTION_TOGGLE_EQ"
         const val ACTION_SKIP_SPOTIFY = "ACTION_SKIP_SPOTIFY"
         const val ACTION_REFRESH_NOTIF = "ACTION_REFRESH_NOTIF"
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val refreshEqRunnable = Runnable {
+        if (CarEqManager.isEqEnabled) {
+            CarEqManager.refreshGlobalEq()
+        }
+    }
+
+    private val audioRouteReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == BluetoothDevice.ACTION_ACL_CONNECTED ||
+                action == BluetoothDevice.ACTION_ACL_DISCONNECTED ||
+                action == BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED ||
+                action == AudioManager.ACTION_AUDIO_BECOMING_NOISY
+            ) {
+                // Tunggu 1.5 detik sampai routing audio Bluetooth selesai, lalu refresh EQ
+                handler.removeCallbacks(refreshEqRunnable)
+                handler.postDelayed(refreshEqRunnable, 1500L)
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val filter = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(audioRouteReceiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(audioRouteReceiver, filter)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -81,12 +124,11 @@ class EqForegroundService : Service() {
         }
 
         val bodyText = if (eqOn) {
-            "Aktif di semua aplikasi • Kontrol cepat di bawah"
+            "Aktif di semua aplikasi & Bluetooth • Kontrol di bawah"
         } else {
             "Ketuk Nyalakan EQ untuk mengaktifkan kembali"
         }
 
-        // Ketuk badan notifikasi untuk buka aplikasi
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -97,7 +139,6 @@ class EqForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // Tombol 1 di Notifikasi: Nyalakan / Matikan EQ
         val toggleIntent = Intent(this, EqForegroundService::class.java).apply {
             action = ACTION_TOGGLE
         }
@@ -109,7 +150,6 @@ class EqForegroundService : Service() {
         )
         val toggleLabel = if (eqOn) "Matikan EQ" else "Nyalakan EQ"
 
-        // Tombol 2 di Notifikasi: Skip / Force-Stop Spotify
         val skipIntent = Intent(this, EqForegroundService::class.java).apply {
             action = ACTION_SKIP_SPOTIFY
         }
@@ -154,6 +194,11 @@ class EqForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(refreshEqRunnable)
+        try {
+            unregisterReceiver(audioRouteReceiver)
+        } catch (_: Exception) {
+        }
         CarEqManager.disableAllEq()
         super.onDestroy()
     }
