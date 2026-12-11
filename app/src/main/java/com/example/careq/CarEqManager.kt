@@ -9,6 +9,9 @@ object CarEqManager {
     var isEqEnabled: Boolean = false
         private set
 
+    var isLoudnessEnabled: Boolean = true
+        private set
+
     private val activeEffects = ConcurrentHashMap<Int, DynamicsProcessing>()
 
     // 33 Band Frekuensi (Hz) sesuai layar Head Unit
@@ -26,6 +29,10 @@ object CarEqManager {
         0f, 3f, 8f, 4f, 12f, 7f, 10f, 12f,
         7f, 8f, 5f, 7f, 1f, 8f, 8f, 12f, 8f
     )
+
+    // Kurva tambahan Loudness (Post-EQ 5-Band: ekstra bass bawah & kilau treble atas)
+    private val LOUDNESS_FREQS = floatArrayOf(40f, 80f, 1000f, 8000f, 14000f)
+    private val LOUDNESS_GAINS = floatArrayOf(4.5f, 3.5f, 0f, 2.5f, 4.0f)
 
     fun enableGlobalEq() {
         isEqEnabled = true
@@ -45,6 +52,28 @@ object CarEqManager {
         activeEffects.clear()
     }
 
+    fun setLoudness(enabled: Boolean) {
+        isLoudnessEnabled = enabled
+        activeEffects.values.forEach { dp ->
+            try {
+                applyLoudnessToInstance(dp, enabled)
+            } catch (e: Exception) {
+                Log.e("CarEqManager", "Error updating loudness: ${e.message}")
+            }
+        }
+    }
+
+    private fun applyLoudnessToInstance(dp: DynamicsProcessing, enabled: Boolean) {
+        // Saat Loudness ON, input gain naik agar lebih padat & nendang (tetap dijaga limiter)
+        dp.setInputGainAllChannelsTo(if (enabled) -2.5f else -6.0f)
+
+        for (i in LOUDNESS_FREQS.indices) {
+            val gain = if (enabled) LOUDNESS_GAINS[i] else 0f
+            val band = DynamicsProcessing.EqBand(enabled, LOUDNESS_FREQS[i], gain)
+            dp.setPostEqBandAllChannelsTo(i, band)
+        }
+    }
+
     fun attachToSession(sessionId: Int) {
         if (!isEqEnabled) return
         if (activeEffects.containsKey(sessionId)) return
@@ -53,27 +82,28 @@ object CarEqManager {
             val bandCount = FREQUENCIES.size
             val config = DynamicsProcessing.Config.Builder(
                 DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                2,
-                true,
+                2,                      // Stereo
+                true,                   // preEqInUse (33-Band Utama)
                 bandCount,
-                false,
+                false,                  // mbcInUse
                 0,
-                false,
-                0,
-                true
+                true,                   // postEqInUse (Lapisan Loudness)
+                LOUDNESS_FREQS.size,
+                true                    // limiterInUse (Anti pecah / clipping)
             ).build()
 
             val dp = DynamicsProcessing(Int.MAX_VALUE, sessionId, config)
-            dp.setInputGainAllChannelsTo(-6.0f)
 
             for (i in 0 until bandCount) {
                 val band = DynamicsProcessing.EqBand(true, FREQUENCIES[i], GAINS[i])
                 dp.setPreEqBandAllChannelsTo(i, band)
             }
 
+            applyLoudnessToInstance(dp, isLoudnessEnabled)
+
             dp.enabled = true
             activeEffects[sessionId] = dp
-            Log.d("CarEqManager", "EQ aktif pada sessionId: $sessionId")
+            Log.d("CarEqManager", "EQ + Loudness aktif pada sessionId: $sessionId")
         } catch (e: Exception) {
             Log.e("CarEqManager", "Gagal pasang EQ di session $sessionId: ${e.message}")
         }
