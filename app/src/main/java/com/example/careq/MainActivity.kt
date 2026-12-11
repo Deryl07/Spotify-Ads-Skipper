@@ -20,6 +20,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var eqStatusText: TextView
     private lateinit var eqToggleButton: Button
+    private lateinit var loudnessToggleButton: Button
     private lateinit var notifStatusText: TextView
     private lateinit var notifPermButton: Button
     private lateinit var forceStopStatusText: TextView
@@ -59,6 +60,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        loudnessToggleButton = Button(this).apply {
+            setOnClickListener {
+                CarEqManager.setLoudness(!CarEqManager.isLoudnessEnabled)
+                updateUi()
+            }
+        }
+
         notifStatusText = TextView(this).apply {
             textSize = 18f
             gravity = Gravity.CENTER
@@ -87,13 +95,14 @@ class MainActivity : AppCompatActivity() {
 
         layout.addView(eqStatusText)
         layout.addView(eqToggleButton)
+        layout.addView(loudnessToggleButton)
         layout.addView(notifStatusText)
         layout.addView(notifPermButton)
         layout.addView(forceStopStatusText)
         layout.addView(forceStopPermButton)
         setContentView(layout)
 
-        // Otomatis nyalakan 33-Band EQ saat APK dibuka
+        // Otomatis nyalakan 33-Band EQ + Loudness saat APK dibuka
         startEqService()
     }
 
@@ -127,8 +136,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateUi() {
-        eqStatusText.text = if (isEqActive) "33-Band EQ: MENYALA" else "33-Band EQ: MATI"
+        val loudText = if (CarEqManager.isLoudnessEnabled) "ON" else "OFF"
+        eqStatusText.text = if (isEqActive) {
+            "33-Band EQ: MENYALA (Loudness: $loudText)"
+        } else {
+            "33-Band EQ: MATI"
+        }
         eqToggleButton.text = if (isEqActive) "Matikan EQ" else "Nyalakan EQ"
+        loudnessToggleButton.text = if (CarEqManager.isLoudnessEnabled) {
+            "Loudness: MENYALA (Klik untuk Matikan)"
+        } else {
+            "Loudness: MATI (Klik untuk Nyalakan)"
+        }
 
         val hasNotif = isNotificationServiceEnabled()
         notifStatusText.text = if (hasNotif) "Detektor Spotify: AKTIF" else "Detektor Spotify: BELUM AKTIF"
