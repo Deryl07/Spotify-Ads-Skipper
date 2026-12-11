@@ -4,13 +4,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ProviderInfo
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
-import android.os.Parcelable
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.TextUtils
@@ -18,6 +16,7 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
+import rikka.shizuku.ShizukuProvider
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -26,9 +25,6 @@ import kotlin.concurrent.thread
 object ShizukuAutoHelper {
 
     const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
-    private val SHIZUKU_PROVIDER_URI = Uri.parse("content://moe.shizuku.privileged.api.shizuku")
-    private const val METHOD_SEND_BINDER = "sendBinder"
-    private const val EXTRA_BINDER = "moe.shizuku.privileged.api.intent.extra.BINDER"
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -66,7 +62,7 @@ object ShizukuAutoHelper {
     }
 
     /**
-     * Meminta binder resmi langsung ke ContentProvider Shizuku secara sinkron (panggil dari background thread)
+     * Memicu ulang ShizukuProvider resmi agar Shizuku mengirimkan binder balik ke aplikasi kita
      */
     fun requestBinderSync(context: Context): Boolean {
         if (isShizukuRunning()) {
@@ -75,56 +71,29 @@ object ShizukuAutoHelper {
         }
         val appContext = context.applicationContext
         return try {
-            val reply = appContext.contentResolver.call(
-                SHIZUKU_PROVIDER_URI,
-                METHOD_SEND_BINDER,
-                null,
-                Bundle()
-            )
-            if (reply == null) {
-                lastBinderDiagnostic = "Shizuku belum merespons (pastikan Shizuku sudah Start)"
-                return false
-            }
-
-            reply.classLoader = Shizuku::class.java.classLoader
-            @Suppress("DEPRECATION")
-            val container: Parcelable? = reply.getParcelable(EXTRA_BINDER)
-            val binder: IBinder? = if (container != null) {
+            mainHandler.post {
                 try {
-                    val binderField = container.javaClass.getDeclaredField("binder")
-                    binderField.isAccessible = true
-                    binderField.get(container) as? IBinder
-                } catch (_: Exception) {
-                    null
-                }
-            } else {
-                null
-            }
-
-            if (binder != null && binder.pingBinder()) {
-                val method = Shizuku::class.java.getDeclaredMethod(
-                    "onBinderReceived",
-                    IBinder::class.java,
-                    String::class.java
-                )
-                method.isAccessible = true
-                mainHandler.post {
-                    try {
-                        method.invoke(null, binder, appContext.packageName)
-                    } catch (e: Exception) {
-                        Log.e("ShizukuAutoHelper", "Invoke onBinderReceived gagal: ${e.message}")
+                    val info = ProviderInfo().apply {
+                        authority = "${appContext.packageName}.shizuku"
+                        packageName = appContext.packageName
+                        exported = true
                     }
+                    val provider = ShizukuProvider()
+                    provider.attachInfo(appContext, info)
+                } catch (e: Exception) {
+                    Log.e("ShizukuAutoHelper", "attachInfo ShizukuProvider error: ${e.message}")
                 }
+            }
+            Thread.sleep(250L)
+            if (isShizukuRunning()) {
                 lastBinderDiagnostic = ""
-                Log.d("ShizukuAutoHelper", "Binder Shizuku berhasil diterima!")
                 true
             } else {
-                lastBinderDiagnostic = "Service Shizuku belum menyala (tekan Start di Shizuku)"
+                lastBinderDiagnostic = "Menunggu balasan Shizuku (pastikan Shizuku sudah Start)"
                 false
             }
         } catch (e: Exception) {
-            lastBinderDiagnostic = "Gagal hubung ke Shizuku: ${e.javaClass.simpleName}"
-            Log.e("ShizukuAutoHelper", "requestBinderSync error: ${e.message}")
+            lastBinderDiagnostic = "Gagal minta binder: ${e.javaClass.simpleName}"
             false
         }
     }
@@ -134,6 +103,7 @@ object ShizukuAutoHelper {
      */
     fun requestBinderAsync(context: Context, onComplete: ((Boolean) -> Unit)? = null) {
         if (isShizukuRunning()) {
+            lastBinderDiagnostic = ""
             onComplete?.invoke(true)
             return
         }
