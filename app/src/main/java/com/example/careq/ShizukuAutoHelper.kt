@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
@@ -17,7 +18,6 @@ import androidx.core.content.FileProvider
 import org.json.JSONObject
 import rikka.shizuku.BinderContainer
 import rikka.shizuku.Shizuku
-import rikka.shizuku.ShizukuProvider
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -27,6 +27,8 @@ object ShizukuAutoHelper {
 
     const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
     private val SHIZUKU_PROVIDER_URI = Uri.parse("content://moe.shizuku.privileged.api.shizuku")
+    private const val METHOD_SEND_BINDER = "sendBinder"
+    private const val EXTRA_BINDER = "moe.shizuku.privileged.api.intent.extra.BINDER"
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -75,7 +77,7 @@ object ShizukuAutoHelper {
         return try {
             val reply = appContext.contentResolver.call(
                 SHIZUKU_PROVIDER_URI,
-                ShizukuProvider.METHOD_SEND_BINDER,
+                METHOD_SEND_BINDER,
                 null,
                 Bundle()
             )
@@ -86,22 +88,32 @@ object ShizukuAutoHelper {
 
             reply.classLoader = BinderContainer::class.java.classLoader
             val container: BinderContainer? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                reply.getParcelable(ShizukuProvider.EXTRA_BINDER, BinderContainer::class.java)
+                reply.getParcelable(EXTRA_BINDER, BinderContainer::class.java)
             } else {
                 @Suppress("DEPRECATION")
-                reply.getParcelable(ShizukuProvider.EXTRA_BINDER)
+                reply.getParcelable(EXTRA_BINDER)
             }
 
             val binder = container?.binder
             if (binder != null && binder.pingBinder()) {
+                val method = Shizuku::class.java.getDeclaredMethod(
+                    "onBinderReceived",
+                    IBinder::class.java,
+                    String::class.java
+                )
+                method.isAccessible = true
                 mainHandler.post {
-                    Shizuku.onBinderReceived(binder, appContext.packageName)
+                    try {
+                        method.invoke(null, binder, appContext.packageName)
+                    } catch (e: Exception) {
+                        Log.e("ShizukuAutoHelper", "Invoke onBinderReceived gagal: ${e.message}")
+                    }
                 }
                 lastBinderDiagnostic = ""
                 Log.d("ShizukuAutoHelper", "Binder Shizuku berhasil diterima!")
                 true
             } else {
-                lastBinderDiagnostic = "Service Shizuku di dalam aplikasi belum menyala (tekan Start di Shizuku)"
+                lastBinderDiagnostic = "Service Shizuku belum menyala (tekan Start di Shizuku)"
                 false
             }
         } catch (e: Exception) {
