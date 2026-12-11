@@ -29,20 +29,25 @@ class SpotifyAdSkipperService : NotificationListenerService() {
             if (now - lastSkipTimestamp < 2500L) return
             lastSkipTimestamp = now
 
+            val appContext = context.applicationContext
             val pkg = specificPackage ?: when {
-                context.packageManager.getLaunchIntentForPackage("com.spotify.music") != null -> "com.spotify.music"
-                context.packageManager.getLaunchIntentForPackage("com.spotify.lite") != null -> "com.spotify.lite"
+                appContext.packageManager.getLaunchIntentForPackage("com.spotify.music") != null -> "com.spotify.music"
+                appContext.packageManager.getLaunchIntentForPackage("com.spotify.lite") != null -> "com.spotify.lite"
                 else -> "com.spotify.music"
             }
 
-            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-            if (ShizukuAutoHelper.hasShizukuPermission()) {
-                thread {
-                    // 1. Mute sepersekian detik agar transisi bersih
+            thread {
+                // Pastikan binder Shizuku tersambung meski aplikasi utama sedang tertutup
+                if (!ShizukuAutoHelper.isShizukuRunning()) {
+                    ShizukuAutoHelper.requestBinderSync(appContext)
+                    Thread.sleep(100L)
+                }
+
+                if (ShizukuAutoHelper.hasShizukuPermission()) {
                     audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
 
-                    // 2. Matikan iklan seketika & bangunkan service audio Spotify di background (~400ms total)
                     val cmd = """
                         am force-stop $pkg
                         sleep 0.12
@@ -53,7 +58,6 @@ class SpotifyAdSkipperService : NotificationListenerService() {
 
                     ShizukuAutoHelper.runShellCommand(cmd)
 
-                    // 3. Kembalikan volume & cek apakah musik sudah jalan di background
                     Handler(Looper.getMainLooper()).postDelayed({
                         audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
                         if (!audioManager.isMusicActive) {
@@ -62,12 +66,13 @@ class SpotifyAdSkipperService : NotificationListenerService() {
                         }
                         Log.d("SpotifyAdSkipper", "Iklan di-skip bersih di background (~400ms)")
                     }, 150L)
+                } else {
+                    Handler(Looper.getMainLooper()).post {
+                        audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+                        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT))
+                        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT))
+                    }
                 }
-            } else {
-                // Fallback jika Shizuku belum aktif
-                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
-                audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT))
-                audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT))
             }
         }
     }
