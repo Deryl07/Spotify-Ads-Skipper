@@ -17,8 +17,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.view.KeyEvent
-import android.widget.Toast
 import androidx.core.app.NotificationCompat
 
 class EqForegroundService : Service() {
@@ -48,7 +46,6 @@ class EqForegroundService : Service() {
                 action == BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED ||
                 action == AudioManager.ACTION_AUDIO_BECOMING_NOISY
             ) {
-                // Tunggu 1.5 detik sampai routing audio Bluetooth selesai, lalu refresh EQ
                 handler.removeCallbacks(refreshEqRunnable)
                 handler.postDelayed(refreshEqRunnable, 1500L)
             }
@@ -74,30 +71,15 @@ class EqForegroundService : Service() {
         createNotificationChannel()
 
         when (intent?.action) {
-            ACTION_START -> {
-                CarEqManager.enableGlobalEq()
-            }
-            ACTION_STOP -> {
-                CarEqManager.disableAllEq()
-            }
+            ACTION_START -> CarEqManager.enableGlobalEq()
+            ACTION_STOP -> CarEqManager.disableAllEq()
             ACTION_TOGGLE -> {
-                if (CarEqManager.isEqEnabled) {
-                    CarEqManager.disableAllEq()
-                } else {
-                    CarEqManager.enableGlobalEq()
-                }
+                if (CarEqManager.isEqEnabled) CarEqManager.disableAllEq()
+                else CarEqManager.enableGlobalEq()
             }
-            ACTION_SKIP_SPOTIFY -> {
-                triggerManualSpotifySkip()
-            }
-            ACTION_REFRESH_NOTIF -> {
-                // Hanya perbarui teks status di notifikasi
-            }
-            else -> {
-                if (!CarEqManager.isEqEnabled) {
-                    CarEqManager.enableGlobalEq()
-                }
-            }
+            ACTION_SKIP_SPOTIFY -> SpotifyAdSkipperService.skipNow(applicationContext)
+            ACTION_REFRESH_NOTIF -> {}
+            else -> if (!CarEqManager.isEqEnabled) CarEqManager.enableGlobalEq()
         }
 
         val notification = buildNotification()
@@ -170,27 +152,6 @@ class EqForegroundService : Service() {
             .addAction(android.R.drawable.ic_media_pause, toggleLabel, togglePendingIntent)
             .addAction(android.R.drawable.ic_media_next, "Skip Spotify", skipPendingIntent)
             .build()
-    }
-
-    private fun triggerManualSpotifySkip() {
-        val spotifyPkg = when {
-            packageManager.getLaunchIntentForPackage("com.spotify.music") != null -> "com.spotify.music"
-            packageManager.getLaunchIntentForPackage("com.spotify.lite") != null -> "com.spotify.lite"
-            else -> "com.spotify.music"
-        }
-
-        if (SpotifyForceStopService.instance != null) {
-            SpotifyForceStopService.triggerForceStopAndRestart(this, spotifyPkg)
-        } else {
-            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT))
-            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT))
-            Toast.makeText(
-                this,
-                "Aktifkan Mesin Force-Stop di aplikasi agar skip paksa berjalan",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
     }
 
     override fun onDestroy() {
