@@ -12,34 +12,19 @@ import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import rikka.shizuku.Shizuku
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var eqStatusText: TextView
     private lateinit var eqToggleButton: Button
-    private lateinit var shizukuStatusText: TextView
-    private lateinit var shizukuActionButton: Button
-    private lateinit var skipperStatusText: TextView
-    private lateinit var skipperPermButton: Button
+    private lateinit var notifStatusText: TextView
+    private lateinit var notifPermButton: Button
+    private lateinit var forceStopStatusText: TextView
+    private lateinit var forceStopPermButton: Button
     private var isEqActive = false
-
-    private val shizukuPermissionListener =
-        Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-            if (requestCode == 1001 && grantResult == PackageManager.PERMISSION_GRANTED) {
-                Toast.makeText(this, "Shizuku Terhubung!", Toast.LENGTH_SHORT).show()
-            }
-            updateUi()
-        }
-
-    private val shizukuBinderListener = Shizuku.OnBinderReceivedListener {
-        checkAndRequestShizuku()
-        updateUi()
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -55,9 +40,6 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         }
-
-        Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
-        Shizuku.addBinderReceivedListenerSticky(shizukuBinderListener)
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -77,81 +59,47 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        shizukuStatusText = TextView(this).apply {
+        notifStatusText = TextView(this).apply {
             textSize = 18f
             gravity = Gravity.CENTER
             setPadding(0, 40, 0, 12)
         }
 
-        shizukuActionButton = Button(this).apply {
-            setOnClickListener {
-                if (isShizukuRunning()) {
-                    checkAndRequestShizuku()
-                } else {
-                    val launchShizuku = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
-                    if (launchShizuku != null) {
-                        startActivity(launchShizuku)
-                    } else {
-                        Toast.makeText(this@MainActivity, "Aplikasi Shizuku tidak terinstal", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        }
-
-        skipperStatusText = TextView(this).apply {
-            textSize = 18f
-            gravity = Gravity.CENTER
-            setPadding(0, 40, 0, 12)
-        }
-
-        skipperPermButton = Button(this).apply {
-            text = "Aktifkan Izin Notifikasi Spotify"
+        notifPermButton = Button(this).apply {
+            text = "1. Aktifkan Detektor Notifikasi Spotify"
             setOnClickListener {
                 startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             }
         }
 
+        forceStopStatusText = TextView(this).apply {
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setPadding(0, 40, 0, 12)
+        }
+
+        forceStopPermButton = Button(this).apply {
+            text = "2. Aktifkan Mesin Force-Stop Mandiri"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+
         layout.addView(eqStatusText)
         layout.addView(eqToggleButton)
-        layout.addView(shizukuStatusText)
-        layout.addView(shizukuActionButton)
-        layout.addView(skipperStatusText)
-        layout.addView(skipperPermButton)
+        layout.addView(notifStatusText)
+        layout.addView(notifPermButton)
+        layout.addView(forceStopStatusText)
+        layout.addView(forceStopPermButton)
         setContentView(layout)
 
-        // Otomatis nyalakan EQ 33-Band & hubungkan Shizuku saat APK dibuka
+        // Otomatis nyalakan 33-Band EQ saat APK dibuka
         startEqService()
-        checkAndRequestShizuku()
     }
 
     override fun onResume() {
         super.onResume()
-        checkAndRequestShizuku()
         updateUi()
-    }
-
-    override fun onDestroy() {
-        Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
-        Shizuku.removeBinderReceivedListener(shizukuBinderListener)
-        super.onDestroy()
-    }
-
-    private fun isShizukuRunning(): Boolean {
-        return try {
-            Shizuku.pingBinder()
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun checkAndRequestShizuku() {
-        if (!isShizukuRunning()) return
-        try {
-            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-                Shizuku.requestPermission(1001)
-            }
-        } catch (_: Exception) {
-        }
     }
 
     private fun startEqService() {
@@ -182,29 +130,14 @@ class MainActivity : AppCompatActivity() {
         eqStatusText.text = if (isEqActive) "33-Band EQ: MENYALA" else "33-Band EQ: MATI"
         eqToggleButton.text = if (isEqActive) "Matikan EQ" else "Nyalakan EQ"
 
-        val shizukuRunning = isShizukuRunning()
-        val shizukuGranted = shizukuRunning && try {
-            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-        } catch (_: Exception) {
-            false
-        }
+        val hasNotif = isNotificationServiceEnabled()
+        notifStatusText.text = if (hasNotif) "Detektor Spotify: AKTIF" else "Detektor Spotify: BELUM AKTIF"
 
-        shizukuStatusText.text = when {
-            shizukuGranted -> "Shizuku: TERHUBUNG (Siap Force-Stop Iklan)"
-            shizukuRunning -> "Shizuku: NYALA (Menunggu Izin)"
-            else -> "Shizuku: BELUM NYALA"
-        }
-        shizukuActionButton.text = when {
-            shizukuGranted -> "Shizuku Sudah Aktif"
-            shizukuRunning -> "Izinkan Shizuku Sekarang"
-            else -> "Buka Aplikasi Shizuku"
-        }
-
-        val hasNotifPerm = isNotificationServiceEnabled()
-        skipperStatusText.text = if (hasNotifPerm) {
-            "Deteksi Iklan Spotify: AKTIF"
+        val hasForceStop = SpotifyForceStopService.instance != null
+        forceStopStatusText.text = if (hasForceStop) {
+            "Auto Force-Stop (Tanpa Shizuku): AKTIF"
         } else {
-            "Deteksi Iklan Spotify: BELUM AKTIF"
+            "Auto Force-Stop (Tanpa Shizuku): BELUM AKTIF"
         }
     }
 }
