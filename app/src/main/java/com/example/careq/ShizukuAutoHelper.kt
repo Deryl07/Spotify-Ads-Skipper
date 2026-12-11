@@ -10,13 +10,13 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Parcelable
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.Log
 import androidx.core.content.FileProvider
 import org.json.JSONObject
-import rikka.shizuku.BinderContainer
 import rikka.shizuku.Shizuku
 import java.io.File
 import java.net.HttpURLConnection
@@ -86,15 +86,21 @@ object ShizukuAutoHelper {
                 return false
             }
 
-            reply.classLoader = BinderContainer::class.java.classLoader
-            val container: BinderContainer? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                reply.getParcelable(EXTRA_BINDER, BinderContainer::class.java)
+            reply.classLoader = Shizuku::class.java.classLoader
+            @Suppress("DEPRECATION")
+            val container: Parcelable? = reply.getParcelable(EXTRA_BINDER)
+            val binder: IBinder? = if (container != null) {
+                try {
+                    val binderField = container.javaClass.getDeclaredField("binder")
+                    binderField.isAccessible = true
+                    binderField.get(container) as? IBinder
+                } catch (_: Exception) {
+                    null
+                }
             } else {
-                @Suppress("DEPRECATION")
-                reply.getParcelable(EXTRA_BINDER)
+                null
             }
 
-            val binder = container?.binder
             if (binder != null && binder.pingBinder()) {
                 val method = Shizuku::class.java.getDeclaredMethod(
                     "onBinderReceived",
