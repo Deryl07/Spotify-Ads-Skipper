@@ -6,9 +6,14 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <queries>
+        <package android:name="com.spotify.music" />
+        <package android:name="com.spotify.lite" />
+    </queries>
+
     <application
         android:allowBackup="true"
-        android:label="Spotify Ads Skipper"
+        android:label="Spotify Ads Skipper + EQ"
         android:supportsRtl="true"
         android:theme="@style/Theme.MaterialComponents.DayNight.NoActionBar">
 
@@ -21,11 +26,24 @@
             </intent-filter>
         </activity>
 
+        <!-- Service 33-Band EQ -->
         <service
             android:name=".EqForegroundService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <!-- Service Pemantau & Skipper Iklan Spotify -->
+        <service
+            android:name=".SpotifyAdSkipperService"
+            android:exported="true"
+            android:label="Spotify Ads Skipper"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- Receiver Audio Session untuk EQ -->
         <receiver
             android:name=".AudioSessionReceiver"
             android:exported="true">
