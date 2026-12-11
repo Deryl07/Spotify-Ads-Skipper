@@ -25,7 +25,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var notifPermButton: Button
     private lateinit var forceStopStatusText: TextView
     private lateinit var forceStopPermButton: Button
-    private var isEqActive = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,13 +55,19 @@ class MainActivity : AppCompatActivity() {
 
         eqToggleButton = Button(this).apply {
             setOnClickListener {
-                if (isEqActive) stopEqService() else startEqService()
+                val action = if (CarEqManager.isEqEnabled) {
+                    EqForegroundService.ACTION_STOP
+                } else {
+                    EqForegroundService.ACTION_START
+                }
+                sendServiceCommand(action)
             }
         }
 
         loudnessToggleButton = Button(this).apply {
             setOnClickListener {
                 CarEqManager.setLoudness(!CarEqManager.isLoudnessEnabled)
+                sendServiceCommand(EqForegroundService.ACTION_REFRESH_NOTIF)
                 updateUi()
             }
         }
@@ -102,31 +107,28 @@ class MainActivity : AppCompatActivity() {
         layout.addView(forceStopPermButton)
         setContentView(layout)
 
-        // Otomatis nyalakan 33-Band EQ + Loudness saat APK dibuka
-        startEqService()
+        // Otomatis nyalakan EQ + munculkan kontrol di notifikasi saat APK dibuka
+        sendServiceCommand(EqForegroundService.ACTION_START)
     }
 
     override fun onResume() {
         super.onResume()
+        CarEqManager.onStateChanged = {
+            runOnUiThread { updateUi() }
+        }
         updateUi()
     }
 
-    private fun startEqService() {
+    override fun onPause() {
+        CarEqManager.onStateChanged = null
+        super.onPause()
+    }
+
+    private fun sendServiceCommand(actionName: String) {
         val intent = Intent(this, EqForegroundService::class.java).apply {
-            action = EqForegroundService.ACTION_START
+            action = actionName
         }
         ContextCompat.startForegroundService(this, intent)
-        isEqActive = true
-        updateUi()
-    }
-
-    private fun stopEqService() {
-        val intent = Intent(this, EqForegroundService::class.java).apply {
-            action = EqForegroundService.ACTION_STOP
-        }
-        startService(intent)
-        isEqActive = false
-        updateUi()
     }
 
     private fun isNotificationServiceEnabled(): Boolean {
@@ -136,13 +138,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateUi() {
+        val eqOn = CarEqManager.isEqEnabled
         val loudText = if (CarEqManager.isLoudnessEnabled) "ON" else "OFF"
-        eqStatusText.text = if (isEqActive) {
+
+        eqStatusText.text = if (eqOn) {
             "33-Band EQ: MENYALA (Loudness: $loudText)"
         } else {
             "33-Band EQ: MATI"
         }
-        eqToggleButton.text = if (isEqActive) "Matikan EQ" else "Nyalakan EQ"
+        eqToggleButton.text = if (eqOn) "Matikan EQ" else "Nyalakan EQ"
         loudnessToggleButton.text = if (CarEqManager.isLoudnessEnabled) {
             "Loudness: MENYALA (Klik untuk Matikan)"
         } else {
