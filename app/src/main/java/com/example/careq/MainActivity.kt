@@ -5,6 +5,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
@@ -22,10 +24,23 @@ class MainActivity : AppCompatActivity() {
     private lateinit var eqToggleButton: Button
     private lateinit var loudnessToggleButton: Button
     private lateinit var shizukuStatusText: TextView
-    private lateinit var autoFixButton: Button
     private lateinit var settingStatusText: TextView
+    private lateinit var autoFixButton: Button
+    private lateinit var shizukuRetryButton: Button
     private var isDownloadingShizuku = false
-    private var autoOpenedOnce = false
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val binderRetryRunnable = object : Runnable {
+        override fun run() {
+            if (!ShizukuAutoHelper.isShizukuRunning()) {
+                ShizukuAutoHelper.forceRequestBinder(this@MainActivity)
+                handler.postDelayed(this, 1500L)
+            } else {
+                checkAndRequestShizukuPermission()
+            }
+            updateUi()
+        }
+    }
 
     private val shizukuPermissionListener =
         Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
@@ -96,19 +111,30 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        shizukuRetryButton = Button(this).apply {
+            text = "Refresh / Buka Shizuku"
+            setOnClickListener {
+                ShizukuAutoHelper.forceRequestBinder(this@MainActivity)
+                if (ShizukuAutoHelper.isShizukuRunning()) {
+                    checkAndRequestShizukuPermission()
+                    Toast.makeText(this@MainActivity, "Shizuku sudah terdeteksi!", Toast.LENGTH_SHORT).show()
+                } else {
+                    ShizukuAutoHelper.openShizukuApp(this@MainActivity)
+                }
+                updateUi()
+            }
+        }
+
         layout.addView(eqStatusText)
         layout.addView(eqToggleButton)
         layout.addView(loudnessToggleButton)
         layout.addView(shizukuStatusText)
         layout.addView(settingStatusText)
         layout.addView(autoFixButton)
+        layout.addView(shizukuRetryButton)
         setContentView(layout)
 
-        // Otomatis nyalakan EQ 33-Band + panel kontrol notifikasi
         sendServiceCommand(EqForegroundService.ACTION_START)
-
-        // Otomatis jalankan deteksi & setup Shizuku + perbaikan settingan saat dibuka
-        runAutoSetupAndFix(isInitialLaunch = true)
     }
 
     override fun onResume() {
@@ -116,11 +142,13 @@ class MainActivity : AppCompatActivity() {
         CarEqManager.onStateChanged = {
             runOnUiThread { updateUi() }
         }
-        checkAndRequestShizukuPermission()
+        handler.removeCallbacks(binderRetryRunnable)
+        handler.post(binderRetryRunnable)
         updateUi()
     }
 
     override fun onPause() {
+        handler.removeCallbacks(binderRetryRunnable)
         CarEqManager.onStateChanged = null
         super.onPause()
     }
@@ -131,18 +159,15 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun runAutoSetupAndFix(isInitialLaunch: Boolean = false) {
+    private fun runAutoSetupAndFix() {
         if (isDownloadingShizuku) return
 
-        // 1. Jika Shizuku belum terinstal -> Otomatis download & instal
         if (!ShizukuAutoHelper.isShizukuInstalled(this)) {
             isDownloadingShizuku = true
             autoFixButton.isEnabled = false
             ShizukuAutoHelper.downloadAndInstallShizuku(
                 context = this,
-                onProgress = { status ->
-                    shizukuStatusText.text = status
-                },
+                onProgress = { status -> shizukuStatusText.text = status },
                 onFinished = { _, message ->
                     isDownloadingShizuku = false
                     autoFixButton.isEnabled = true
@@ -153,25 +178,6 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // 2. Jika Shizuku terinstal tapi layanan belum jalan -> Otomatis buka Shizuku
-        if (!ShizukuAutoHelper.isShizukuRunning()) {
-            if (!isInitialLaunch || !autoOpenedOnce) {
-                autoOpenedOnce = true
-                Toast.makeText(this, "Membuka Shizuku otomatis...", Toast.LENGTH_SHORT).show()
-                ShizukuAutoHelper.openShizukuApp(this)
-            }
-            updateUi()
-            return
-        }
-
-        // 3. Jika Shizuku jalan tapi belum diizinkan -> Otomatis munculkan pop-up izin
-        if (!ShizukuAutoHelper.hasShizukuPermission()) {
-            checkAndRequestShizukuPermission()
-            updateUi()
-            return
-        }
-
-        // 4. Cek & benerin otomatis settingan lain yang belum pas
         if (!ShizukuAutoHelper.isNotificationListenerEnabled(this)) {
             Toast.makeText(this, "Aktifkan Detektor Iklan Spotify", Toast.LENGTH_SHORT).show()
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -180,6 +186,17 @@ class MainActivity : AppCompatActivity() {
 
         if (!ShizukuAutoHelper.isBatteryOptimizationIgnored(this)) {
             ShizukuAutoHelper.requestIgnoreBatteryOptimization(this)
+            return
+        }
+
+        ShizukuAutoHelper.forceRequestBinder(this)
+        if (!ShizukuAutoHelper.isShizukuRunning()) {
+            ShizukuAutoHelper.openShizukuApp(this)
+            return
+        }
+
+        if (!ShizukuAutoHelper.hasShizukuPermission()) {
+            checkAndRequestShizukuPermission()
             return
         }
 
@@ -244,8 +261,8 @@ class MainActivity : AppCompatActivity() {
         val batteryOk = ShizukuAutoHelper.isBatteryOptimizationIgnored(this)
 
         shizukuStatusText.text = when {
-            !installed -> "Shizuku: TIDAK TERINSTAL (Siap Auto-Download)"
-            !running -> "Shizuku: BELUM NYALA"
+            !installed -> "Shizuku: TIDAK TERINSTAL"
+            !running -> "Shizuku: MENGHUBUNGKAN / BELUM NYALA"
             !granted -> "Shizuku: MENUNGGU IZIN"
             else -> "Shizuku: TERHUBUNG (Silent Skip ~0.4s Aktif)"
         }
@@ -255,10 +272,10 @@ class MainActivity : AppCompatActivity() {
 
         autoFixButton.text = when {
             !installed -> "Auto-Download & Instal Shizuku"
-            !running -> "Buka Shizuku Otomatis"
-            !granted -> "Izinkan Koneksi Shizuku"
-            !notifOk -> "Benerin Izin Notifikasi Spotify"
-            !batteryOk -> "Benerin Settingan Baterai"
+            !notifOk -> "1. Benerin Izin Notifikasi Spotify"
+            !batteryOk -> "2. Benerin Settingan Baterai"
+            !running -> "3. Buka Shizuku Otomatis"
+            !granted -> "4. Izinkan Koneksi Shizuku"
             else -> "Semua Settingan Sudah Benar ✓"
         }
     }
