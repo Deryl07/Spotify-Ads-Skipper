@@ -17,6 +17,12 @@
         <package android:name="com.spotify.music" />
         <package android:name="com.spotify.lite" />
     </queries>
+    
+    <!-- Receiver Input Kode Pairing dari Notifikasi -->
+    <receiver
+            android:name=".AdbPairingReceiver"
+            android:enabled="true"
+            android:exported="false" />
 
     <application
         android:allowBackup="true"
