@@ -30,6 +30,27 @@ android {
         jvmTarget = '17'
         freeCompilerArgs += ['-Xskip-metadata-version-check']
     }
+
+    packaging {
+        resources {
+            excludes += [
+                'META-INF/versions/9/OSGI-INF/MANIFEST.MF',
+                'META-INF/OSGI-INF/MANIFEST.MF',
+                'META-INF/DEPENDENCIES',
+                'META-INF/LICENSE',
+                'META-INF/LICENSE.txt',
+                'META-INF/LICENSE.md',
+                'META-INF/LICENSE-notice.md',
+                'META-INF/license.txt',
+                'META-INF/NOTICE',
+                'META-INF/NOTICE.txt',
+                'META-INF/NOTICE.md',
+                'META-INF/notice.txt',
+                'META-INF/ASL2.0',
+                'META-INF/INDEX.LIST'
+            ]
+        }
+    }
 }
 
 configurations.all {
