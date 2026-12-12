@@ -50,9 +50,6 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         requestRuntimePermissions()
-        Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
-        Shizuku.addBinderReceivedListenerSticky(shizukuBinderListener)
-        Shizuku.addBinderDeadListener(shizukuBinderDeadListener)
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -121,7 +118,13 @@ class MainActivity : AppCompatActivity() {
         layout.addView(openShizukuButton)
         setContentView(layout)
 
+        // Daftarkan listener Shizuku SETELAH seluruh tampilan tombol selesai dimuat
+        Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
+        Shizuku.addBinderReceivedListenerSticky(shizukuBinderListener)
+        Shizuku.addBinderDeadListener(shizukuBinderDeadListener)
+
         sendServiceCommand(EqForegroundService.ACTION_START)
+        updateUi()
     }
 
     override fun onResume() {
@@ -224,6 +227,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateUi() {
+        if (!::eqStatusText.isInitialized) return
+
         val eqOn = CarEqManager.isEqEnabled
         val loudText = if (CarEqManager.isLoudnessEnabled) "ON" else "OFF"
 
