@@ -2,7 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -10,18 +12,15 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
     <queries>
         <package android:name="com.spotify.music" />
         <package android:name="com.spotify.lite" />
-        <package android:name="moe.shizuku.privileged.api" />
-        <provider android:authorities="moe.shizuku.privileged.api.shizuku" />
     </queries>
 
     <application
         android:allowBackup="true"
-        android:label="Spotify Ads Skipper + EQ"
+        android:label="Spotify Ads Skipper"
         android:supportsRtl="true"
         android:theme="@style/Theme.MaterialComponents.DayNight.NoActionBar">
 
@@ -34,33 +33,13 @@
             </intent-filter>
         </activity>
 
-        <!-- WAJIB: Provider Resmi Shizuku agar Server Shizuku Bisa Menyambung -->
-        <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="${applicationId}.shizuku"
-            android:enabled="true"
-            android:exported="true"
-            android:multiprocess="false"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
-
-        <!-- FileProvider untuk Auto-Install APK Shizuku -->
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
-
         <!-- Service 33-Band EQ + Monitor Bluetooth -->
         <service
             android:name=".EqForegroundService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <!-- Service Deteksi & Skip Iklan Spotify (Silent Background via Shizuku) -->
+        <!-- Service Deteksi & Skip Iklan Spotify (Silent Background via Built-in ADB) -->
         <service
             android:name=".SpotifyAdSkipperService"
             android:exported="true"
