@@ -144,7 +144,7 @@ class MainActivity : AppCompatActivity() {
                     BuiltInAdbHelper.verifyConnectionAsync(this@MainActivity) { ok ->
                         Toast.makeText(
                             this@MainActivity,
-                            if (ok) "Koneksi ADB Mandiri Aktif!" else "Belum tersambung, lakukan Pair dulu.",
+                            if (ok) "Koneksi ADB Aktif!" else "Belum tersambung, lakukan Pair dulu.",
                             Toast.LENGTH_SHORT
                         ).show()
                         updateUi()
@@ -221,15 +221,15 @@ class MainActivity : AppCompatActivity() {
         val loudText = if (CarEqManager.isLoudnessEnabled) "ON" else "OFF"
 
         eqStatusText.text = if (eqOn) {
-            "33-Band EQ: MENYALA (Loudness: $loudText)"
+            "EQ : MENYALA (Loudness : $loudText)"
         } else {
-            "33-Band EQ: MATI"
+            "EQ : MATI"
         }
         eqToggleButton.text = if (eqOn) "Matikan EQ" else "Nyalakan EQ"
         loudnessToggleButton.text = if (CarEqManager.isLoudnessEnabled) {
-            "Loudness: MENYALA (Klik untuk Matikan)"
+            "Loudness : MENYALA (Klik untuk Matikan)"
         } else {
-            "Loudness: MATI (Klik untuk Nyalakan)"
+            "Loudness : MATI (Klik untuk Nyalakan)"
         }
 
         val connected = BuiltInAdbHelper.isConnected
@@ -237,19 +237,19 @@ class MainActivity : AppCompatActivity() {
         val cPort = BuiltInAdbHelper.connectPort
 
         adbStatusText.text = if (connected) {
-            "ADB Mandiri (1 APK): TERHUBUNG ✓"
+            "ADB : TERHUBUNG ✓"
         } else {
-            "ADB Mandiri (1 APK): ${BuiltInAdbHelper.statusMessage}"
+            "ADB : ${BuiltInAdbHelper.statusMessage}"
         }
 
         val pText = if (pPort > 0) "Terdeteksi ($pPort)" else "Belum buka layar kode"
         val cText = if (cPort > 0) "Aktif ($cPort)" else "Mati"
-        portInfoText.text = "Port Pairing: $pText • Wireless Debug: $cText"
+        portInfoText.text = "Port Pairing : $pText • Wireless Debug : $cText"
 
         val notifOk = BuiltInAdbHelper.isNotificationListenerEnabled(this)
         val batteryOk = BuiltInAdbHelper.isBatteryOptimizationIgnored(this)
         settingStatusText.text =
-            "Notifikasi Spotify: ${if (notifOk) "OK ✓" else "BELUM"} • Baterai Unrestricted: ${if (batteryOk) "OK ✓" else "BELUM"}"
+            "Notifikasi Spotify : ${if (notifOk) "OK ✓" else "BELUM"} • Baterai Unrestricted : ${if (batteryOk) "OK ✓" else "BELUM"}"
 
         permissionFixButton.text = when {
             !notifOk -> "Aktifkan Izin Notifikasi Spotify"
