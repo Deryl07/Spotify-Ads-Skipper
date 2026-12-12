@@ -6,50 +6,41 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputFilter
+import android.text.InputType
 import android.view.Gravity
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import rikka.shizuku.Shizuku
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var eqStatusText: TextView
     private lateinit var eqToggleButton: Button
     private lateinit var loudnessToggleButton: Button
-    private lateinit var shizukuStatusText: TextView
+    private lateinit var adbStatusText: TextView
+    private lateinit var portInfoText: TextView
     private lateinit var settingStatusText: TextView
-    private lateinit var autoFixButton: Button
-    private lateinit var openShizukuButton: Button
-    private var isDownloadingShizuku = false
-
-    private val shizukuPermissionListener =
-        Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-            if (requestCode == 1001 && grantResult == PackageManager.PERMISSION_GRANTED) {
-                Toast.makeText(this, "Shizuku Terhubung Otomatis!", Toast.LENGTH_SHORT).show()
-            }
-            updateUi()
-        }
-
-    private val shizukuBinderListener = Shizuku.OnBinderReceivedListener {
-        runOnUiThread {
-            checkAndRequestShizukuPermission()
-            updateUi()
-        }
-    }
-
-    private val shizukuBinderDeadListener = Shizuku.OnBinderDeadListener {
-        runOnUiThread { updateUi() }
-    }
+    private lateinit var openDevSettingsButton: Button
+    private lateinit var pairingCodeInput: EditText
+    private lateinit var pairConnectButton: Button
+    private lateinit var permissionFixButton: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         requestRuntimePermissions()
+        BuiltInAdbHelper.startDiscovery(this)
+
+        val scrollView = ScrollView(this).apply {
+            isFillViewport = true
+        }
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -82,29 +73,82 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        shizukuStatusText = TextView(this).apply {
+        adbStatusText = TextView(this).apply {
             textSize = 17f
             gravity = Gravity.CENTER
-            setPadding(0, 36, 0, 12)
+            setPadding(0, 36, 0, 6)
+        }
+
+        portInfoText = TextView(this).apply {
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 12)
         }
 
         settingStatusText = TextView(this).apply {
-            textSize = 15f
+            textSize = 14f
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 20)
+            setPadding(0, 0, 0, 16)
         }
 
-        autoFixButton = Button(this).apply {
+        openDevSettingsButton = Button(this).apply {
+            text = "1. Buka Opsi Developer (Wireless Debugging)"
             setOnClickListener {
-                runAutoSetupAndFix()
+                Toast.makeText(
+                    this@MainActivity,
+                    "Nyalakan Wireless Debugging -> Pasangkan perangkat dengan kode penyambungan",
+                    Toast.LENGTH_LONG
+                ).show()
+                BuiltInAdbHelper.openWirelessDebuggingSettings(this@MainActivity)
             }
         }
 
-        openShizukuButton = Button(this).apply {
-            text = "Buka Aplikasi Shizuku"
+        pairingCodeInput = EditText(this).apply {
+            hint = "Masukkan 6 Digit Kode Pairing"
+            gravity = Gravity.CENTER
+            inputType = InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(InputFilter.LengthFilter(6))
+            setPadding(24, 24, 24, 24)
+        }
+
+        pairConnectButton = Button(this).apply {
+            text = "2. Pair & Hubungkan Otomatis"
             setOnClickListener {
-                if (!ShizukuAutoHelper.openShizukuApp(this@MainActivity)) {
-                    Toast.makeText(this@MainActivity, "Shizuku belum terinstal", Toast.LENGTH_SHORT).show()
+                val code = pairingCodeInput.text.toString()
+                isEnabled = false
+                BuiltInAdbHelper.pairAndConnect(this@MainActivity, code) { ok, msg ->
+                    isEnabled = true
+                    if (ok) pairingCodeInput.setText("")
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                    updateUi()
+                }
+            }
+        }
+
+        permissionFixButton = Button(this).apply {
+            setOnClickListener {
+                if (!BuiltInAdbHelper.isNotificationListenerEnabled(this@MainActivity)) {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                } else if (!BuiltInAdbHelper.isBatteryOptimizationIgnored(this@MainActivity)) {
+                    BuiltInAdbHelper.requestIgnoreBatteryOptimization(this@MainActivity)
+                } else if (BuiltInAdbHelper.isConnected) {
+                    BuiltInAdbHelper.applyUnrestrictedBattery(this@MainActivity) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Baterai Unrestricted diterapkan otomatis!",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        updateUi()
+                    }
+                } else {
+                    BuiltInAdbHelper.verifyConnectionAsync(this@MainActivity) { ok ->
+                        Toast.makeText(
+                            this@MainActivity,
+                            if (ok) "Koneksi ADB Mandiri Aktif!" else "Belum tersambung, lakukan Pair dulu.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        updateUi()
+                    }
                 }
             }
         }
@@ -112,16 +156,16 @@ class MainActivity : AppCompatActivity() {
         layout.addView(eqStatusText)
         layout.addView(eqToggleButton)
         layout.addView(loudnessToggleButton)
-        layout.addView(shizukuStatusText)
+        layout.addView(adbStatusText)
+        layout.addView(portInfoText)
         layout.addView(settingStatusText)
-        layout.addView(autoFixButton)
-        layout.addView(openShizukuButton)
-        setContentView(layout)
+        layout.addView(openDevSettingsButton)
+        layout.addView(pairingCodeInput)
+        layout.addView(pairConnectButton)
+        layout.addView(permissionFixButton)
 
-        // Daftarkan listener Shizuku SETELAH seluruh tampilan tombol selesai dimuat
-        Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
-        Shizuku.addBinderReceivedListenerSticky(shizukuBinderListener)
-        Shizuku.addBinderDeadListener(shizukuBinderDeadListener)
+        scrollView.addView(layout)
+        setContentView(scrollView)
 
         sendServiceCommand(EqForegroundService.ACTION_START)
         updateUi()
@@ -132,74 +176,18 @@ class MainActivity : AppCompatActivity() {
         CarEqManager.onStateChanged = {
             runOnUiThread { updateUi() }
         }
-        checkAndRequestShizukuPermission()
+        BuiltInAdbHelper.onStateChanged = {
+            runOnUiThread { updateUi() }
+        }
+        BuiltInAdbHelper.startDiscovery(this)
+        BuiltInAdbHelper.verifyConnectionAsync(this)
         updateUi()
     }
 
     override fun onPause() {
         CarEqManager.onStateChanged = null
+        BuiltInAdbHelper.onStateChanged = null
         super.onPause()
-    }
-
-    override fun onDestroy() {
-        Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
-        Shizuku.removeBinderReceivedListener(shizukuBinderListener)
-        Shizuku.removeBinderDeadListener(shizukuBinderDeadListener)
-        super.onDestroy()
-    }
-
-    private fun runAutoSetupAndFix() {
-        if (isDownloadingShizuku) return
-
-        if (!ShizukuAutoHelper.isShizukuInstalled(this)) {
-            isDownloadingShizuku = true
-            autoFixButton.isEnabled = false
-            ShizukuAutoHelper.downloadAndInstallShizuku(
-                context = this,
-                onProgress = { status -> shizukuStatusText.text = status },
-                onFinished = { _, message ->
-                    isDownloadingShizuku = false
-                    autoFixButton.isEnabled = true
-                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-                    updateUi()
-                }
-            )
-            return
-        }
-
-        if (!ShizukuAutoHelper.isNotificationListenerEnabled(this)) {
-            Toast.makeText(this, "Aktifkan Detektor Iklan Spotify", Toast.LENGTH_SHORT).show()
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            return
-        }
-
-        if (!ShizukuAutoHelper.isBatteryOptimizationIgnored(this)) {
-            ShizukuAutoHelper.requestIgnoreBatteryOptimization(this)
-            return
-        }
-
-        if (!ShizukuAutoHelper.isShizukuRunning()) {
-            ShizukuAutoHelper.openShizukuApp(this)
-            return
-        }
-
-        if (!ShizukuAutoHelper.hasShizukuPermission()) {
-            checkAndRequestShizukuPermission()
-            return
-        }
-
-        Toast.makeText(this, "Semua sistem & settingan sudah optimal!", Toast.LENGTH_SHORT).show()
-        updateUi()
-    }
-
-    private fun checkAndRequestShizukuPermission() {
-        if (!ShizukuAutoHelper.isShizukuRunning()) return
-        try {
-            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-                Shizuku.requestPermission(1001)
-            }
-        } catch (_: Exception) {
-        }
     }
 
     private fun requestRuntimePermissions() {
@@ -244,29 +232,30 @@ class MainActivity : AppCompatActivity() {
             "Loudness: MATI (Klik untuk Nyalakan)"
         }
 
-        val installed = ShizukuAutoHelper.isShizukuInstalled(this)
-        val running = ShizukuAutoHelper.isShizukuRunning()
-        val granted = ShizukuAutoHelper.hasShizukuPermission()
-        val notifOk = ShizukuAutoHelper.isNotificationListenerEnabled(this)
-        val batteryOk = ShizukuAutoHelper.isBatteryOptimizationIgnored(this)
+        val connected = BuiltInAdbHelper.isConnected
+        val pPort = BuiltInAdbHelper.pairingPort
+        val cPort = BuiltInAdbHelper.connectPort
 
-        shizukuStatusText.text = when {
-            !installed -> "Shizuku: TIDAK TERINSTAL"
-            !running -> "Shizuku: BELUM NYALA (Buka Shizuku & Start)"
-            !granted -> "Shizuku: TERDETEKSI ✓ (Menunggu Izin)"
-            else -> "Shizuku: TERHUBUNG ✓ (Silent Skip ~0.4s Aktif)"
+        adbStatusText.text = if (connected) {
+            "ADB Mandiri (1 APK): TERHUBUNG ✓"
+        } else {
+            "ADB Mandiri (1 APK): ${BuiltInAdbHelper.statusMessage}"
         }
 
-        settingStatusText.text =
-            "Notifikasi Spotify: ${if (notifOk) "OK" else "BELUM"} • Baterai Latar: ${if (batteryOk) "OK" else "BELUM"}"
+        val pText = if (pPort > 0) "Terdeteksi ($pPort)" else "Belum buka layar kode"
+        val cText = if (cPort > 0) "Aktif ($cPort)" else "Mati"
+        portInfoText.text = "Port Pairing: $pText • Wireless Debug: $cText"
 
-        autoFixButton.text = when {
-            !installed -> "Auto-Download & Instal Shizuku"
-            !notifOk -> "1. Benerin Izin Notifikasi Spotify"
-            !batteryOk -> "2. Benerin Settingan Baterai"
-            !running -> "3. Buka Shizuku Otomatis"
-            !granted -> "4. Izinkan Koneksi Shizuku"
-            else -> "Semua Settingan Sudah Benar ✓"
+        val notifOk = BuiltInAdbHelper.isNotificationListenerEnabled(this)
+        val batteryOk = BuiltInAdbHelper.isBatteryOptimizationIgnored(this)
+        settingStatusText.text =
+            "Notifikasi Spotify: ${if (notifOk) "OK ✓" else "BELUM"} • Baterai Unrestricted: ${if (batteryOk) "OK ✓" else "BELUM"}"
+
+        permissionFixButton.text = when {
+            !notifOk -> "Aktifkan Izin Notifikasi Spotify"
+            !batteryOk -> "Izinkan Baterai Unrestricted"
+            connected -> "Cek Ulang Koneksi & Baterai ✓"
+            else -> "Refresh Status Koneksi"
         }
     }
 }
