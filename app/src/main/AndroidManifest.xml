@@ -39,7 +39,7 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <!-- Service Deteksi & Skip Iklan Spotify (Silent Background via Built-in ADB) -->
+        <!-- Service Deteksi & Skip Iklan Spotify -->
         <service
             android:name=".SpotifyAdSkipperService"
             android:exported="true"
