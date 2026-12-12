@@ -5,8 +5,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
@@ -26,26 +24,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var shizukuStatusText: TextView
     private lateinit var settingStatusText: TextView
     private lateinit var autoFixButton: Button
-    private lateinit var shizukuRetryButton: Button
+    private lateinit var openShizukuButton: Button
     private var isDownloadingShizuku = false
-
-    private val handler = Handler(Looper.getMainLooper())
-    private val binderRetryRunnable = object : Runnable {
-        override fun run() {
-            if (!ShizukuAutoHelper.isShizukuRunning()) {
-                ShizukuAutoHelper.requestBinderAsync(this@MainActivity) { connected ->
-                    if (connected) {
-                        checkAndRequestShizukuPermission()
-                    }
-                    updateUi()
-                }
-                handler.postDelayed(this, 1500L)
-            } else {
-                checkAndRequestShizukuPermission()
-                updateUi()
-            }
-        }
-    }
 
     private val shizukuPermissionListener =
         Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
@@ -56,8 +36,14 @@ class MainActivity : AppCompatActivity() {
         }
 
     private val shizukuBinderListener = Shizuku.OnBinderReceivedListener {
-        checkAndRequestShizukuPermission()
-        updateUi()
+        runOnUiThread {
+            checkAndRequestShizukuPermission()
+            updateUi()
+        }
+    }
+
+    private val shizukuBinderDeadListener = Shizuku.OnBinderDeadListener {
+        runOnUiThread { updateUi() }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,6 +52,7 @@ class MainActivity : AppCompatActivity() {
         requestRuntimePermissions()
         Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         Shizuku.addBinderReceivedListenerSticky(shizukuBinderListener)
+        Shizuku.addBinderDeadListener(shizukuBinderDeadListener)
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -116,17 +103,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        shizukuRetryButton = Button(this).apply {
-            text = "Refresh / Buka Shizuku"
+        openShizukuButton = Button(this).apply {
+            text = "Buka Aplikasi Shizuku"
             setOnClickListener {
-                ShizukuAutoHelper.requestBinderAsync(this@MainActivity) { connected ->
-                    if (connected) {
-                        checkAndRequestShizukuPermission()
-                        Toast.makeText(this@MainActivity, "Shizuku terdeteksi!", Toast.LENGTH_SHORT).show()
-                    } else {
-                        ShizukuAutoHelper.openShizukuApp(this@MainActivity)
-                    }
-                    updateUi()
+                if (!ShizukuAutoHelper.openShizukuApp(this@MainActivity)) {
+                    Toast.makeText(this@MainActivity, "Shizuku belum terinstal", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -137,7 +118,7 @@ class MainActivity : AppCompatActivity() {
         layout.addView(shizukuStatusText)
         layout.addView(settingStatusText)
         layout.addView(autoFixButton)
-        layout.addView(shizukuRetryButton)
+        layout.addView(openShizukuButton)
         setContentView(layout)
 
         sendServiceCommand(EqForegroundService.ACTION_START)
@@ -148,13 +129,11 @@ class MainActivity : AppCompatActivity() {
         CarEqManager.onStateChanged = {
             runOnUiThread { updateUi() }
         }
-        handler.removeCallbacks(binderRetryRunnable)
-        handler.post(binderRetryRunnable)
+        checkAndRequestShizukuPermission()
         updateUi()
     }
 
     override fun onPause() {
-        handler.removeCallbacks(binderRetryRunnable)
         CarEqManager.onStateChanged = null
         super.onPause()
     }
@@ -162,6 +141,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
         Shizuku.removeBinderReceivedListener(shizukuBinderListener)
+        Shizuku.removeBinderDeadListener(shizukuBinderDeadListener)
         super.onDestroy()
     }
 
@@ -195,16 +175,18 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        ShizukuAutoHelper.requestBinderAsync(this) { connected ->
-            if (!connected) {
-                ShizukuAutoHelper.openShizukuApp(this)
-            } else if (!ShizukuAutoHelper.hasShizukuPermission()) {
-                checkAndRequestShizukuPermission()
-            } else {
-                Toast.makeText(this, "Semua sistem & settingan sudah optimal!", Toast.LENGTH_SHORT).show()
-            }
-            updateUi()
+        if (!ShizukuAutoHelper.isShizukuRunning()) {
+            ShizukuAutoHelper.openShizukuApp(this)
+            return
         }
+
+        if (!ShizukuAutoHelper.hasShizukuPermission()) {
+            checkAndRequestShizukuPermission()
+            return
+        }
+
+        Toast.makeText(this, "Semua sistem & settingan sudah optimal!", Toast.LENGTH_SHORT).show()
+        updateUi()
     }
 
     private fun checkAndRequestShizukuPermission() {
@@ -262,13 +244,12 @@ class MainActivity : AppCompatActivity() {
         val granted = ShizukuAutoHelper.hasShizukuPermission()
         val notifOk = ShizukuAutoHelper.isNotificationListenerEnabled(this)
         val batteryOk = ShizukuAutoHelper.isBatteryOptimizationIgnored(this)
-        val diag = ShizukuAutoHelper.lastBinderDiagnostic
 
         shizukuStatusText.text = when {
             !installed -> "Shizuku: TIDAK TERINSTAL"
-            !running -> if (diag.isNotEmpty()) "Shizuku: $diag" else "Shizuku: MENGHUBUNGKAN..."
-            !granted -> "Shizuku: MENUNGGU IZIN POP-UP"
-            else -> "Shizuku: TERHUBUNG (Silent Skip ~0.4s Aktif)"
+            !running -> "Shizuku: BELUM NYALA (Buka Shizuku & Start)"
+            !granted -> "Shizuku: TERDETEKSI ✓ (Menunggu Izin)"
+            else -> "Shizuku: TERHUBUNG ✓ (Silent Skip ~0.4s Aktif)"
         }
 
         settingStatusText.text =
