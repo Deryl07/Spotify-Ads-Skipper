@@ -20,9 +20,9 @@
     
     <!-- Receiver Input Kode Pairing dari Notifikasi -->
     <receiver
-            android:name=".AdbPairingReceiver"
-            android:enabled="true"
-            android:exported="false" />
+        android:name=".AdbPairingReceiver"
+        android:enabled="true"
+        android:exported="false" />
 
     <application
         android:allowBackup="true"
