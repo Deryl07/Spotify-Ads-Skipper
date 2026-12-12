@@ -1,23 +1,36 @@
 package com.example.careq
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
+import androidx.core.content.ContextCompat
 import kotlin.concurrent.thread
 
 object BuiltInAdbHelper {
 
     private const val SERVICE_PAIRING = "_adb-tls-pairing._tcp."
     private const val SERVICE_CONNECT = "_adb-tls-connect._tcp."
+    private const val CHANNEL_ID = "adb_pairing_channel"
+    private const val NOTIF_ID = 2026
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -46,14 +59,18 @@ object BuiltInAdbHelper {
 
     var onStateChanged: (() -> Unit)? = null
 
+    private var savedAppContext: Context? = null
     private var nsdManager: NsdManager? = null
     private var pairingListener: NsdManager.DiscoveryListener? = null
     private var connectListener: NsdManager.DiscoveryListener? = null
     private var isScanning = false
 
     fun startDiscovery(context: Context) {
-        if (isScanning) return
         val appContext = context.applicationContext
+        savedAppContext = appContext
+        showPairingNotification(appContext)
+
+        if (isScanning) return
         val manager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         nsdManager = manager
         isScanning = true
@@ -72,6 +89,11 @@ object BuiltInAdbHelper {
         } catch (e: Exception) {
             Log.e("BuiltInAdbHelper", "Gagal scan connect mDNS : ${e.message}")
         }
+    }
+
+    fun restartDiscovery(context: Context) {
+        stopDiscovery()
+        startDiscovery(context)
     }
 
     fun stopDiscovery() {
@@ -146,40 +168,65 @@ object BuiltInAdbHelper {
         onResult: (Boolean, String) -> Unit
     ) {
         val cleanCode = pairingCode.trim()
-        if (cleanCode.length != 6) {
-            onResult(false, "Masukkan 6 digit kode pairing dari Wireless Debugging.")
-            return
-        }
-
-        val targetPort = manualPairingPort?.takeIf { it > 0 } ?: pairingPort
-        if (targetPort <= 0) {
-            onResult(false, "Port pairing belum terdeteksi. Buka 'Pasangkan perangkat dengan kode penyambungan' dulu.")
+        if (cleanCode.length != 6 || !cleanCode.all { it.isDigit() }) {
+            onResult(false, "Masukkan 6 digit kode pairing (atau ketik: PORT KODE).")
             return
         }
 
         val appContext = context.applicationContext
-        statusMessage = "Sedang pairing dengan port $targetPort..."
+        savedAppContext = appContext
+        statusMessage = "Mencari port & pairing..."
         notifyUi()
 
         thread {
+            var targetPort = manualPairingPort?.takeIf { it > 0 } ?: pairingPort
+            if (targetPort <= 0) {
+                mainHandler.post { restartDiscovery(appContext) }
+                for (i in 0 until 12) {
+                    Thread.sleep(250L)
+                    targetPort = pairingPort
+                    if (targetPort > 0) break
+                }
+            }
+
+            if (targetPort <= 0) {
+                statusMessage = "Port pairing belum terdeteksi"
+                notifyUi()
+                mainHandler.post {
+                    onResult(false, "Port belum terdeteksi. Ketik 'PORT KODE' di notif (contoh: 36785 $cleanCode).")
+                }
+                return@thread
+            }
+
             try {
                 KadbBridge.pair(pairingHost, targetPort, cleanCode)
-                Thread.sleep(400L)
+                Thread.sleep(450L)
 
-                val ok = connectPort > 0 && testShellInternal()
+                var ok = connectPort > 0 && testShellInternal()
+                if (!ok) {
+                    mainHandler.post { restartDiscovery(appContext) }
+                    for (i in 0 until 8) {
+                        Thread.sleep(300L)
+                        if (connectPort > 0 && testShellInternal()) {
+                            ok = true
+                            break
+                        }
+                    }
+                }
+
                 isConnected = ok
                 if (ok) {
                     statusMessage = "Terhubung ✓ (Port $connectPort)"
                     applyUnrestrictedBatteryInternal(appContext)
                     notifyUi()
                     mainHandler.post {
-                        onResult(true, "Berhasil terhubung! Skip iklan & baterai Unrestricted sudah aktif.")
+                        onResult(true, "ADB Terhubung ✓ Skip iklan & baterai Unrestricted aktif!")
                     }
                 } else {
                     statusMessage = "Pairing sukses! Nyalakan ulang saklar Wireless Debugging jika belum konek."
                     notifyUi()
                     mainHandler.post {
-                        onResult(true, "Pairing berhasil! Jika status belum Terhubung, matikan lalu nyalakan saklar Wireless Debugging.")
+                        onResult(true, "Pairing berhasil! Matikan lalu nyalakan saklar Wireless Debugging jika belum konek.")
                     }
                 }
             } catch (e: Exception) {
@@ -194,13 +241,16 @@ object BuiltInAdbHelper {
     }
 
     fun verifyConnectionAsync(context: Context? = null, onDone: ((Boolean) -> Unit)? = null) {
+        if (context != null) {
+            savedAppContext = context.applicationContext
+        }
         if (connectPort <= 0) {
             isConnected = false
             notifyUi()
             onDone?.invoke(false)
             return
         }
-        val appContext = context?.applicationContext
+        val appContext = savedAppContext
         thread {
             val ok = testShellInternal()
             isConnected = ok
@@ -265,6 +315,97 @@ object BuiltInAdbHelper {
         return runShellCommand(cmd)
     }
 
+    fun showPairingNotification(context: Context) {
+        val appContext = context.applicationContext
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "ADB Pairing & Status",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            nm.createNotificationChannel(channel)
+        }
+
+        val openAppIntent = Intent(appContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openAppPending = PendingIntent.getActivity(
+            appContext,
+            10,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val remoteInput = RemoteInput.Builder(AdbPairingReceiver.KEY_PAIRING_CODE)
+            .setLabel("Paste 6 digit kode (atau: port kode)")
+            .build()
+
+        val replyIntent = Intent(appContext, AdbPairingReceiver::class.java).apply {
+            action = AdbPairingReceiver.ACTION_PAIR_REPLY
+        }
+        val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val replyPending = PendingIntent.getBroadcast(appContext, 11, replyIntent, replyFlags)
+
+        val replyAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_send,
+            "Input Kode Pairing",
+            replyPending
+        )
+            .addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(false)
+            .build()
+
+        val refreshIntent = Intent(appContext, AdbPairingReceiver::class.java).apply {
+            action = AdbPairingReceiver.ACTION_REFRESH_DISCOVERY
+        }
+        val refreshPending = PendingIntent.getBroadcast(
+            appContext,
+            12,
+            refreshIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = if (isConnected) {
+            "ADB : TERHUBUNG ✓ (Port $connectPort)"
+        } else {
+            val pText = if (pairingPort > 0) "Port $pairingPort" else "Belum terdeteksi"
+            "ADB : Belum Terhubung • Pairing : $pText"
+        }
+
+        val body = if (isConnected) {
+            "Spotify Ads Skipper siap di balik layar."
+        } else {
+            "Ketuk 'Input Kode Pairing' di bawah untuk paste kode 6 digit langsung."
+        }
+
+        val notif = NotificationCompat.Builder(appContext, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_adb)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setContentIntent(openAppPending)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .addAction(replyAction)
+            .addAction(android.R.drawable.ic_popup_sync, "Scan Port", refreshPending)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(appContext).notify(NOTIF_ID, notif)
+        } catch (_: Exception) {
+        }
+    }
+
     fun isNotificationListenerEnabled(context: Context): Boolean {
         val cn = ComponentName(context, SpotifyAdSkipperService::class.java)
         val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
@@ -315,6 +456,7 @@ object BuiltInAdbHelper {
 
     private fun notifyUi() {
         mainHandler.post {
+            savedAppContext?.let { showPairingNotification(it) }
             onStateChanged?.invoke()
         }
     }
