@@ -28,6 +28,9 @@ object BuiltInAdbHelper {
 
     private const val SERVICE_PAIRING = "_adb-tls-pairing._tcp."
     private const val SERVICE_CONNECT = "_adb-tls-connect._tcp."
+    private const val CHANNEL_ID = "adb_pairing_channel"
+    private const val NOTIF_ID = 2026
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
