@@ -38,19 +38,13 @@ class SpotifyAdSkipperService : NotificationListenerService() {
 
             val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-            thread {
-                // Pastikan binder Shizuku tersambung meski aplikasi utama sedang tertutup
-                if (!ShizukuAutoHelper.isShizukuRunning()) {
-                    ShizukuAutoHelper.requestBinderSync(appContext)
-                    Thread.sleep(100L)
-                }
-
-                if (ShizukuAutoHelper.hasShizukuPermission()) {
+            if (ShizukuAutoHelper.hasShizukuPermission()) {
+                thread {
                     audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
 
                     val cmd = """
                         am force-stop $pkg
-                        sleep 0.12
+                        sleep 0.15
                         am start-foreground-service -n $pkg/com.spotify.music.libs.mediabrowserservice.SpotifyMediaBrowserService >/dev/null 2>&1 || am startservice -n $pkg/com.spotify.music.libs.mediabrowserservice.SpotifyMediaBrowserService >/dev/null 2>&1 || true
                         sleep 0.25
                         cmd media_session dispatch play >/dev/null 2>&1 || input keyevent 126
@@ -64,15 +58,13 @@ class SpotifyAdSkipperService : NotificationListenerService() {
                             audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
                             audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
                         }
-                        Log.d("SpotifyAdSkipper", "Iklan di-skip bersih di background (~400ms)")
+                        Log.d("SpotifyAdSkipper", "Iklan di-skip bersih di background (~0.4s)")
                     }, 150L)
-                } else {
-                    Handler(Looper.getMainLooper()).post {
-                        audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
-                        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT))
-                        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT))
-                    }
                 }
+            } else {
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+                audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT))
+                audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT))
             }
         }
     }
