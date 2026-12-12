@@ -28,6 +28,7 @@ android {
 
     kotlinOptions {
         jvmTarget = '17'
+        freeCompilerArgs += ['-Xskip-metadata-version-check']
     }
 }
 
@@ -37,6 +38,11 @@ configurations.all {
         force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.24'
         force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.24'
         force 'org.jetbrains.kotlin:kotlin-stdlib-common:1.9.24'
+        force 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3'
+        force 'org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.7.3'
+        force 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
+        force 'com.squareup.okio:okio:3.6.0'
+        force 'com.squareup.okio:okio-jvm:3.6.0'
     }
 }
 
