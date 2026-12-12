@@ -21,7 +21,7 @@
 
     <application
         android:allowBackup="true"
-        android:label="Spotify Skipper + EQ"
+        android:label="Spotify Ads Skipper + EQ"
         android:supportsRtl="true"
         android:theme="@style/Theme.MaterialComponents.DayNight.NoActionBar">
 
