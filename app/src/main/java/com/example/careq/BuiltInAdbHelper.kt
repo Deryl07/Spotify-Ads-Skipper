@@ -12,6 +12,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.Log
+import com.flyfishxu.kadb.Kadb
 import kotlin.concurrent.thread
 
 object BuiltInAdbHelper {
@@ -163,7 +164,7 @@ object BuiltInAdbHelper {
 
         thread {
             try {
-                KadbBridge.pair(pairingHost, targetPort, cleanCode)
+                Kadb.pair(pairingHost, targetPort, cleanCode)
                 Thread.sleep(400L)
 
                 val ok = connectPort > 0 && testShellInternal()
@@ -220,7 +221,10 @@ object BuiltInAdbHelper {
     private fun testShellInternal(): Boolean {
         if (connectPort <= 0) return false
         return try {
-            KadbBridge.runShell(connectHost, connectPort, "echo ok") == 0
+            Kadb.create(connectHost, connectPort).use { kadb ->
+                val res = kadb.shell("echo ok")
+                res.exitCode == 0
+            }
         } catch (_: Exception) {
             false
         }
@@ -232,9 +236,11 @@ object BuiltInAdbHelper {
             return false
         }
         return try {
-            val exitCode = KadbBridge.runShell(connectHost, connectPort, command)
-            isConnected = true
-            exitCode == 0
+            Kadb.create(connectHost, connectPort).use { kadb ->
+                val res = kadb.shell(command)
+                isConnected = true
+                res.exitCode == 0
+            }
         } catch (e: Exception) {
             Log.e("BuiltInAdbHelper", "Gagal jalankan shell ADB : ${e.message}")
             isConnected = false
