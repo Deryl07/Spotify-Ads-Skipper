@@ -65,13 +65,13 @@ object BuiltInAdbHelper {
         try {
             manager.discoverServices(SERVICE_PAIRING, NsdManager.PROTOCOL_DNS_SD, pairingListener)
         } catch (e: Exception) {
-            Log.e("BuiltInAdbHelper", "Gagal scan pairing mDNS: ${e.message}")
+            Log.e("BuiltInAdbHelper", "Gagal scan pairing mDNS : ${e.message}")
         }
 
         try {
             manager.discoverServices(SERVICE_CONNECT, NsdManager.PROTOCOL_DNS_SD, connectListener)
         } catch (e: Exception) {
-            Log.e("BuiltInAdbHelper", "Gagal scan connect mDNS: ${e.message}")
+            Log.e("BuiltInAdbHelper", "Gagal scan connect mDNS : ${e.message}")
         }
     }
 
@@ -110,11 +110,11 @@ object BuiltInAdbHelper {
                         if (isPairing) {
                             pairingHost = hostAddr
                             pairingPort = port
-                            Log.d("BuiltInAdbHelper", "Port Pairing terdeteksi: $hostAddr:$port")
+                            Log.d("BuiltInAdbHelper", "Port Pairing terdeteksi : $hostAddr:$port")
                         } else {
                             connectHost = hostAddr
                             connectPort = port
-                            Log.d("BuiltInAdbHelper", "Port Connect terdeteksi: $hostAddr:$port")
+                            Log.d("BuiltInAdbHelper", "Port Connect terdeteksi : $hostAddr:$port")
                             if (!isConnected) {
                                 verifyConnectionAsync()
                             }
@@ -170,7 +170,7 @@ object BuiltInAdbHelper {
                 val ok = connectPort > 0 && testShellInternal()
                 isConnected = ok
                 if (ok) {
-                    statusMessage = "Terhubung Mandiri ✓ (Port $connectPort)"
+                    statusMessage = "Terhubung ✓ (Port $connectPort)"
                     applyUnrestrictedBatteryInternal(appContext)
                     notifyUi()
                     mainHandler.post {
@@ -185,10 +185,10 @@ object BuiltInAdbHelper {
                 }
             } catch (e: Exception) {
                 isConnected = false
-                statusMessage = "Gagal pairing: ${e.message}"
+                statusMessage = "Gagal pairing : ${e.message}"
                 notifyUi()
                 mainHandler.post {
-                    onResult(false, "Gagal pairing: ${e.message}")
+                    onResult(false, "Gagal pairing : ${e.message}")
                 }
             }
         }
@@ -206,7 +206,7 @@ object BuiltInAdbHelper {
             val ok = testShellInternal()
             isConnected = ok
             if (ok) {
-                statusMessage = "Terhubung Mandiri ✓ (Port $connectPort)"
+                statusMessage = "Terhubung ✓ (Port $connectPort)"
                 if (appContext != null) {
                     applyUnrestrictedBatteryInternal(appContext)
                 }
@@ -242,7 +242,7 @@ object BuiltInAdbHelper {
                 res.exitCode == 0
             }
         } catch (e: Exception) {
-            Log.e("BuiltInAdbHelper", "Gagal jalankan shell ADB: ${e.message}")
+            Log.e("BuiltInAdbHelper", "Gagal jalankan shell ADB : ${e.message}")
             isConnected = false
             notifyUi()
             false
