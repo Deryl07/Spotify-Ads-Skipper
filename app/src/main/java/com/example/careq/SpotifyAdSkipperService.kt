@@ -6,8 +6,6 @@ import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
-import android.os.Handler
-import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -26,7 +24,7 @@ class SpotifyAdSkipperService : NotificationListenerService() {
 
         fun skipNow(context: Context, specificPackage: String? = null) {
             val now = System.currentTimeMillis()
-            if (now - lastSkipTimestamp < 2500L) return
+            if (now - lastSkipTimestamp < 3500L) return
             lastSkipTimestamp = now
 
             val appContext = context.applicationContext
@@ -42,26 +40,39 @@ class SpotifyAdSkipperService : NotificationListenerService() {
 
             if (BuiltInAdbHelper.connectPort > 0) {
                 thread {
-                    audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+                    try {
+                        // 1. Mute suara iklan seketika
+                        audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
 
-                    val cmd = """
-                        am force-stop $pkg
-                        sleep 0.15
-                        am start-foreground-service -n $pkg/com.spotify.music.libs.mediabrowserservice.SpotifyMediaBrowserService >/dev/null 2>&1 || am startservice -n $pkg/com.spotify.music.libs.mediabrowserservice.SpotifyMediaBrowserService >/dev/null 2>&1 || true
-                        sleep 0.25
-                        cmd media_session dispatch play >/dev/null 2>&1 || input keyevent 126
-                    """.trimIndent()
+                        // 2. Force-stop Spotify di balik layar & bangunkan service audionya
+                        val bootCmd = """
+                            am force-stop $pkg
+                            sleep 0.45
+                            am start-foreground-service -n $pkg/com.spotify.music.libs.mediabrowserservice.SpotifyMediaBrowserService >/dev/null 2>&1 || am startservice -n $pkg/com.spotify.music.libs.mediabrowserservice.SpotifyMediaBrowserService >/dev/null 2>&1 || true
+                            sleep 0.45
+                            cmd media_session dispatch play >/dev/null 2>&1 || true
+                            input keyevent 126 >/dev/null 2>&1 || true
+                        """.trimIndent()
 
-                    BuiltInAdbHelper.runShellCommand(cmd)
+                        BuiltInAdbHelper.runShellCommand(bootCmd)
 
-                    Handler(Looper.getMainLooper()).postDelayed({
-                        audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
-                        if (!audioManager.isMusicActive) {
+                        // 3. Loop pastikan lagu benar-benar berputar (atasi bug stuck pause setelah cold-start)
+                        for (attempt in 1..6) {
+                            Thread.sleep(450L)
+                            if (audioManager.isMusicActive) {
+                                Log.d("SpotifyAdSkipper", "Lagu berhasil lanjut play pada percobaan ke-$attempt")
+                                break
+                            }
+                            BuiltInAdbHelper.runShellCommand(
+                                "cmd media_session dispatch play >/dev/null 2>&1 || true; input keyevent 126 >/dev/null 2>&1 || true"
+                            )
                             audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
                             audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
                         }
-                        Log.d("SpotifyAdSkipper", "Iklan di-skip bersih via ADB mandiri (~0.4s)")
-                    }, 150L)
+                    } finally {
+                        // 4. Kembalikan suara musik
+                        audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+                    }
                 }
             } else {
                 audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
