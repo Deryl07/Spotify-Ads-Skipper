@@ -30,6 +30,8 @@ class SpotifyAdSkipperService : NotificationListenerService() {
             lastSkipTimestamp = now
 
             val appContext = context.applicationContext
+            BuiltInAdbHelper.startDiscovery(appContext)
+
             val pkg = specificPackage ?: when {
                 appContext.packageManager.getLaunchIntentForPackage("com.spotify.music") != null -> "com.spotify.music"
                 appContext.packageManager.getLaunchIntentForPackage("com.spotify.lite") != null -> "com.spotify.lite"
@@ -38,7 +40,7 @@ class SpotifyAdSkipperService : NotificationListenerService() {
 
             val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-            if (ShizukuAutoHelper.hasShizukuPermission()) {
+            if (BuiltInAdbHelper.connectPort > 0) {
                 thread {
                     audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
 
@@ -50,7 +52,7 @@ class SpotifyAdSkipperService : NotificationListenerService() {
                         cmd media_session dispatch play >/dev/null 2>&1 || input keyevent 126
                     """.trimIndent()
 
-                    ShizukuAutoHelper.runShellCommand(cmd)
+                    BuiltInAdbHelper.runShellCommand(cmd)
 
                     Handler(Looper.getMainLooper()).postDelayed({
                         audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
@@ -58,7 +60,7 @@ class SpotifyAdSkipperService : NotificationListenerService() {
                             audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
                             audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
                         }
-                        Log.d("SpotifyAdSkipper", "Iklan di-skip bersih di background (~0.4s)")
+                        Log.d("SpotifyAdSkipper", "Iklan di-skip bersih via ADB mandiri (~0.4s)")
                     }, 150L)
                 }
             } else {
@@ -67,6 +69,11 @@ class SpotifyAdSkipperService : NotificationListenerService() {
                 audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT))
             }
         }
+    }
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        BuiltInAdbHelper.startDiscovery(applicationContext)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
