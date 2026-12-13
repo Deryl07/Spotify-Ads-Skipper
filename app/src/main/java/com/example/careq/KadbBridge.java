@@ -67,7 +67,6 @@ public final class KadbBridge {
     }
 
     private static Object invokeKotlinMethod(Class<?> clazz, String methodName, Context appContext, Object[] baseArgs) throws Exception {
-        // 1. Coba panggil metode $default Kotlin terlebih dahulu (mengisi nilai default otomatis)
         Object res = tryInvokeDefault(null, clazz, methodName + "$default", appContext, baseArgs);
         if (res != NOT_FOUND) {
             return res;
@@ -87,7 +86,6 @@ public final class KadbBridge {
             }
         }
 
-        // 2. Coba panggil metode langsung pada class utama / Companion
         res = tryInvoke(null, clazz, methodName, appContext, baseArgs, true);
         if (res != NOT_FOUND) {
             return res;
@@ -120,13 +118,18 @@ public final class KadbBridge {
                 continue;
             }
 
-            boolean hasCont = paramTypes.length > 0 && Continuation.class.isAssignableFrom(paramTypes[paramTypes.length - 1]);
-            int markerIdx = hasCont ? paramTypes.length - 2 : paramTypes.length - 1;
-            int maskIdx = markerIdx - 1;
-            if (maskIdx < offset) continue;
+            if (paramTypes.length < offset + 2) continue;
+            int markerIdx = paramTypes.length - 1;
+            int maskIdx = paramTypes.length - 2;
             if (paramTypes[maskIdx] != int.class || paramTypes[markerIdx] != Object.class) continue;
 
-            int kotlinParamCount = maskIdx - offset;
+            // Di bytecode Kotlin suspend $default, Continuation berada tepat sebelum $mask dan $handler
+            boolean hasCont = (maskIdx - 1 >= offset)
+                    && Continuation.class.isAssignableFrom(paramTypes[maskIdx - 1]);
+            int contIdx = hasCont ? (maskIdx - 1) : -1;
+            int kotlinParamEnd = hasCont ? contIdx : maskIdx;
+            int kotlinParamCount = kotlinParamEnd - offset;
+
             Object[] finalArgs = new Object[paramTypes.length];
             if (receiver != null) {
                 finalArgs[0] = receiver;
@@ -140,8 +143,13 @@ public final class KadbBridge {
                     finalArgs[offset + k] = baseArgs[k];
                 }
                 for (int k = baseArgs.length; k < kotlinParamCount; k++) {
-                    finalArgs[offset + k] = getZeroValue(paramTypes[offset + k]);
-                    mask |= (1 << k);
+                    Object customVal = resolveCustomParam(paramTypes[offset + k], appContext);
+                    if (customVal != null) {
+                        finalArgs[offset + k] = customVal;
+                    } else {
+                        finalArgs[offset + k] = getZeroValue(paramTypes[offset + k]);
+                        mask |= (1 << k);
+                    }
                 }
                 matched = true;
             } else if (kotlinParamCount >= baseArgs.length + 1
@@ -152,22 +160,27 @@ public final class KadbBridge {
                     finalArgs[offset + 1 + k] = baseArgs[k];
                 }
                 for (int k = baseArgs.length + 1; k < kotlinParamCount; k++) {
-                    finalArgs[offset + k] = getZeroValue(paramTypes[offset + k]);
-                    mask |= (1 << k);
+                    Object customVal = resolveCustomParam(paramTypes[offset + k], appContext);
+                    if (customVal != null) {
+                        finalArgs[offset + k] = customVal;
+                    } else {
+                        finalArgs[offset + k] = getZeroValue(paramTypes[offset + k]);
+                        mask |= (1 << k);
+                    }
                 }
                 matched = true;
             }
 
             if (!matched) continue;
 
-            finalArgs[maskIdx] = mask;
-            finalArgs[markerIdx] = null;
-
             BlockingContinuation continuation = null;
             if (hasCont) {
                 continuation = new BlockingContinuation();
-                finalArgs[paramTypes.length - 1] = continuation;
+                finalArgs[contIdx] = continuation;
             }
+
+            finalArgs[maskIdx] = mask;
+            finalArgs[markerIdx] = null;
 
             return executeMethod(m, null, finalArgs, continuation);
         }
