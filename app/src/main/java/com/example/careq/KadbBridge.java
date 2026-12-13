@@ -1,13 +1,20 @@
 package com.example.careq;
 
 import android.content.Context;
+import android.content.SharedPreferences;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import kotlin.coroutines.Continuation;
@@ -18,6 +25,7 @@ import kotlin.coroutines.intrinsics.IntrinsicsKt;
 public final class KadbBridge {
 
     private static final Object NOT_FOUND = new Object();
+    private static final String CUSTOM_DEVICE_LABEL = "Spotify Ads Skipper";
 
     private KadbBridge() {
     }
@@ -25,14 +33,14 @@ public final class KadbBridge {
     public static void pair(Context context, String host, int port, String pairingCode) throws Exception {
         Context appContext = (context != null) ? context.getApplicationContext() : null;
         Class<?> kadbClass = Class.forName("com.flyfishxu.kadb.Kadb");
-        tryInitKadb(kadbClass, appContext);
+        ensureCustomDeviceLabel(kadbClass, appContext);
         invokeKotlinMethod(kadbClass, "pair", appContext, new Object[]{host, port, pairingCode});
     }
 
     public static int runShell(Context context, String host, int port, String command) throws Exception {
         Context appContext = (context != null) ? context.getApplicationContext() : null;
         Class<?> kadbClass = Class.forName("com.flyfishxu.kadb.Kadb");
-        tryInitKadb(kadbClass, appContext);
+        ensureCustomDeviceLabel(kadbClass, appContext);
         Object kadb = invokeKotlinMethod(kadbClass, "create", appContext, new Object[]{host, port});
         if (kadb == null) {
             throw new IllegalStateException("Gagal membuat koneksi Kadb");
@@ -52,8 +60,29 @@ public final class KadbBridge {
         }
     }
 
-    private static void tryInitKadb(Class<?> kadbClass, Context appContext) {
+    private static void ensureCustomDeviceLabel(Class<?> kadbClass, Context appContext) {
         if (appContext == null) return;
+        invokeInitMethods(kadbClass, appContext);
+
+        boolean updated = patchPubFilesInDir(appContext.getFilesDir(), CUSTOM_DEVICE_LABEL);
+        updated |= patchSharedPrefs(appContext, CUSTOM_DEVICE_LABEL);
+
+        if (updated) {
+            clearCachedKeyPairField(kadbClass, null);
+            try {
+                Field companionField = kadbClass.getField("Companion");
+                companionField.setAccessible(true);
+                Object companion = companionField.get(null);
+                if (companion != null) {
+                    clearCachedKeyPairField(companion.getClass(), companion);
+                }
+            } catch (Exception ignored) {
+            }
+            invokeInitMethods(kadbClass, appContext);
+        }
+    }
+
+    private static void invokeInitMethods(Class<?> kadbClass, Context appContext) {
         try {
             tryInvoke(null, kadbClass, "init", appContext, new Object[]{appContext}, true);
         } catch (Exception ignored) {
@@ -66,6 +95,104 @@ public final class KadbBridge {
                 tryInvoke(companion, companion.getClass(), "init", appContext, new Object[]{appContext}, false);
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    private static void clearCachedKeyPairField(Class<?> clazz, Object target) {
+        for (Field f : clazz.getDeclaredFields()) {
+            if (Modifier.isFinal(f.getModifiers())) continue;
+            if (f.getType().getName().endsWith("AdbKeyPair")) {
+                try {
+                    f.setAccessible(true);
+                    f.set(target, null);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private static boolean patchPubFilesInDir(File dir, String newLabel) {
+        if (dir == null || !dir.exists() || !dir.isDirectory()) return false;
+        boolean changed = false;
+        File[] files = dir.listFiles();
+        if (files == null) return false;
+
+        for (File f : files) {
+            if (f.isDirectory()) {
+                changed |= patchPubFilesInDir(f, newLabel);
+            } else if (f.getName().endsWith(".pub")) {
+                try {
+                    String content = readUtf8File(f).trim();
+                    int spaceIdx = content.indexOf(' ');
+                    if (spaceIdx > 0) {
+                        String base64Key = content.substring(0, spaceIdx).trim();
+                        String currentLabel = content.substring(spaceIdx + 1).trim();
+                        if (!newLabel.equals(currentLabel)) {
+                            writeUtf8File(f, base64Key + " " + newLabel + "\n");
+                            changed = true;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return changed;
+    }
+
+    private static boolean patchSharedPrefs(Context appContext, String newLabel) {
+        boolean changed = false;
+        try {
+            File prefsDir = new File(appContext.getApplicationInfo().dataDir, "shared_prefs");
+            File[] files = prefsDir.listFiles();
+            if (files == null) return false;
+
+            for (File f : files) {
+                String name = f.getName();
+                if (!name.endsWith(".xml")) continue;
+                String prefName = name.substring(0, name.length() - 4);
+                SharedPreferences sp = appContext.getSharedPreferences(prefName, Context.MODE_PRIVATE);
+                Map<String, ?> all = sp.getAll();
+                SharedPreferences.Editor editor = null;
+
+                for (Map.Entry<String, ?> entry : all.entrySet()) {
+                    Object val = entry.getValue();
+                    if (val instanceof String) {
+                        String str = (String) val;
+                        if (str.contains("@Kadb")) {
+                            String replaced = str.replaceAll("\\S+@Kadb", newLabel);
+                            if (!replaced.equals(str)) {
+                                if (editor == null) editor = sp.edit();
+                                editor.putString(entry.getKey(), replaced);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if (editor != null) {
+                    editor.apply();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return changed;
+    }
+
+    private static String readUtf8File(File file) throws Exception {
+        try (FileInputStream fis = new FileInputStream(file);
+             ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[1024];
+            int len;
+            while ((len = fis.read(buf)) != -1) {
+                baos.write(buf, 0, len);
+            }
+            return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static void writeUtf8File(File file, String text) throws Exception {
+        try (FileOutputStream fos = new FileOutputStream(file, false)) {
+            fos.write(text.getBytes(StandardCharsets.UTF_8));
+            fos.flush();
         }
     }
 
