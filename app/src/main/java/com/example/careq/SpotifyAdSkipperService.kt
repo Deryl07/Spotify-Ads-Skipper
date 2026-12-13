@@ -30,14 +30,18 @@ class SpotifyAdSkipperService : NotificationListenerService() {
         @Volatile
         private var lastSkipTimestamp = 0L
 
+        @Volatile
+        private var lastNotificationSignature = ""
+
+        @Volatile
+        private var lastNotificationTime = 0L
+
         fun skipNow(context: Context, specificPackage: String? = null) {
             val now = System.currentTimeMillis()
-            if (now - lastSkipTimestamp < 5000L) return
+            if (now - lastSkipTimestamp < 5500L) return
             lastSkipTimestamp = now
 
             val appContext = context.applicationContext
-            BuiltInAdbHelper.startDiscovery(appContext)
-
             val pkg = specificPackage ?: when {
                 appContext.packageManager.getLaunchIntentForPackage("com.spotify.music") != null -> "com.spotify.music"
                 appContext.packageManager.getLaunchIntentForPackage("com.spotify.lite") != null -> "com.spotify.lite"
@@ -45,109 +49,121 @@ class SpotifyAdSkipperService : NotificationListenerService() {
             }
 
             val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val browserComponent = resolveMediaBrowserService(appContext, pkg)
 
-            if (BuiltInAdbHelper.connectPort > 0) {
-                val browserComponent = resolveMediaBrowserService(appContext, pkg)
-                val buttonReceiverComponent = resolveMediaButtonReceiver(appContext, pkg)
+            thread {
+                var activeBrowser: MediaBrowser? = null
+                var activeController: MediaController? = null
+                @Volatile var browserConnected = false
 
-                thread {
-                    var activeBrowser: MediaBrowser? = null
-                    try {
-                        // 1. Mute suara iklan seketika
-                        audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
-
-                        // 2. Force-stop Spotify di balik layar
-                        BuiltInAdbHelper.runShellCommand("am force-stop $pkg")
-                        Thread.sleep(450L)
-
-                        // 3. Bangunkan layanan audio Spotify secara eksplisit
-                        val wakeCommands = StringBuilder()
-                        if (browserComponent != null) {
-                            val flatService = browserComponent.flattenToShortString()
-                            wakeCommands.append("am start-foreground-service -n $flatService >/dev/null 2>&1 || am startservice -n $flatService >/dev/null 2>&1 || true\n")
-                        }
-                        if (buttonReceiverComponent != null) {
-                            val flatReceiver = buttonReceiverComponent.flattenToShortString()
-                            wakeCommands.append("am broadcast -a android.intent.action.MEDIA_BUTTON -n $flatReceiver >/dev/null 2>&1 || true\n")
-                        }
-                        wakeCommands.append("cmd media_session dispatch play >/dev/null 2>&1 || true\n")
-                        wakeCommands.append("input keyevent 126 >/dev/null 2>&1 || true")
-
-                        BuiltInAdbHelper.runShellCommand(wakeCommands.toString())
-
-                        // 4. Hubungkan MediaBrowser resmi Android ke service Spotify & panggil transportControls.play()
-                        if (browserComponent != null) {
-                            mainHandler.post {
-                                try {
-                                    var browserRef: MediaBrowser? = null
-                                    val callback = object : MediaBrowser.ConnectionCallback() {
-                                        override fun onConnected() {
-                                            try {
-                                                val token = browserRef?.sessionToken ?: return
-                                                val controller = MediaController(appContext, token)
-                                                controller.transportControls.play()
-                                                Log.d("SpotifyAdSkipper", "MediaBrowser terhubung -> transportControls.play()")
-                                            } catch (e: Exception) {
-                                                Log.e("SpotifyAdSkipper", "Gagal play via MediaBrowser : ${e.message}")
-                                            }
-                                        }
-                                    }
-                                    browserRef = MediaBrowser(appContext, browserComponent, callback, null)
-                                    activeBrowser = browserRef
-                                    browserRef.connect()
-                                } catch (e: Exception) {
-                                    Log.e("SpotifyAdSkipper", "Gagal init MediaBrowser : ${e.message}")
-                                }
-                            }
-                        }
-
-                        // 5. Loop cek sesi Spotify & paksa PLAY sampai musik benar-benar berputar
-                        var isPlayingConfirmed = false
-                        for (attempt in 1..6) {
-                            Thread.sleep(450L)
-
-                            val sessionPlaying = triggerPlayOnSpotifySession(appContext, pkg)
-                            if (audioManager.isMusicActive || sessionPlaying) {
-                                isPlayingConfirmed = true
-                                Log.d("SpotifyAdSkipper", "Lagu berhasil lanjut play pada percobaan ke-$attempt")
-                                break
-                            }
-
-                            BuiltInAdbHelper.runShellCommand(
-                                "cmd media_session dispatch play >/dev/null 2>&1 || true; input keyevent 126 >/dev/null 2>&1 || true"
-                            )
-                            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
-                            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
-                        }
-
-                        // 6. Fallback terakhir jika ColorOS menahan background start: buka singkat, play, lalu kembali ke Home
-                        if (!isPlayingConfirmed && !audioManager.isMusicActive) {
-                            Log.d("SpotifyAdSkipper", "Menjalankan fallback quick-wake Spotify")
-                            BuiltInAdbHelper.runShellCommand(
-                                "monkey -p $pkg -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true"
-                            )
-                            Thread.sleep(900L)
-                            triggerPlayOnSpotifySession(appContext, pkg)
-                            BuiltInAdbHelper.runShellCommand(
-                                "cmd media_session dispatch play >/dev/null 2>&1 || true; input keyevent 126 >/dev/null 2>&1 || true"
-                            )
-                            Thread.sleep(350L)
-                            BuiltInAdbHelper.runShellCommand("input keyevent 3 >/dev/null 2>&1 || true")
-                        }
-                    } finally {
-                        mainHandler.post {
+                fun connectMediaBrowserInBackground() {
+                    if (browserComponent == null) return
+                    mainHandler.post {
+                        try {
                             try {
                                 activeBrowser?.disconnect()
                             } catch (_: Exception) {
                             }
+
+                            var browserRef: MediaBrowser? = null
+                            val callback = object : MediaBrowser.ConnectionCallback() {
+                                override fun onConnected() {
+                                    try {
+                                        browserConnected = true
+                                        val token = browserRef?.sessionToken ?: return
+                                        val controller = MediaController(appContext, token)
+                                        activeController = controller
+                                        controller.transportControls.play()
+                                        Log.d("SpotifyAdSkipper", "MediaBrowser terhubung di latar belakang -> play()")
+                                    } catch (e: Exception) {
+                                        Log.e("SpotifyAdSkipper", "Gagal play via MediaBrowser : ${e.message}")
+                                    }
+                                }
+
+                                override fun onConnectionSuspended() {
+                                    browserConnected = false
+                                }
+
+                                override fun onConnectionFailed() {
+                                    browserConnected = false
+                                }
+                            }
+
+                            browserRef = MediaBrowser(appContext, browserComponent, callback, null)
+                            activeBrowser = browserRef
+                            browserRef.connect()
+                        } catch (e: Exception) {
+                            Log.e("SpotifyAdSkipper", "Gagal init MediaBrowser : ${e.message}")
                         }
-                        audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
                     }
                 }
-            } else {
-                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
-                audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT))
-                audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT))
+
+                try {
+                    // 1. Mute suara iklan seketika
+                    audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+
+                    if (BuiltInAdbHelper.connectPort <= 0) {
+                        mainHandler.post { BuiltInAdbHelper.restartDiscovery(appContext) }
+                        for (i in 0 until 8) {
+                            Thread.sleep(250L)
+                            if (BuiltInAdbHelper.connectPort > 0) break
+                        }
+                    }
+
+                    if (BuiltInAdbHelper.connectPort > 0) {
+                        // 2. Beri izin latar belakang sementara & force-stop Spotify tanpa membuka layar
+                        BuiltInAdbHelper.runShellCommand(
+                            "cmd deviceidle tempwhitelist $pkg >/dev/null 2>&1 || true; am force-stop $pkg"
+                        )
+                        // Tunggu proses lama benar-benar berhenti sebelum bind ulang
+                        Thread.sleep(700L)
+
+                        // 3. Bangunkan layanan audio Spotify secara silent via bindService (MediaBrowser)
+                        connectMediaBrowserInBackground()
+
+                        // 4. Pantau sesi audio di latar belakang hingga lagu berikutnya berputar (tanpa ganggu layar aktif)
+                        for (attempt in 1..16) {
+                            Thread.sleep(500L)
+
+                            val controllerPlaying = activeController?.playbackState?.state == PlaybackState.STATE_PLAYING
+                            val sessionPlaying = triggerPlayOnSpotifySession(appContext, pkg)
+                            if (audioManager.isMusicActive || controllerPlaying || sessionPlaying) {
+                                Log.d("SpotifyAdSkipper", "Lagu lanjut play di latar belakang (percobaan ke-$attempt)")
+                                break
+                            }
+
+                            // Reconnect MediaBrowser jika Spotify masih cold-boot pada percobaan awal
+                            if (browserComponent != null && !browserConnected && attempt % 3 == 0) {
+                                connectMediaBrowserInBackground()
+                            }
+
+                            mainHandler.post {
+                                try {
+                                    activeController?.transportControls?.play()
+                                } catch (_: Exception) {
+                                }
+                            }
+
+                            if (attempt >= 3) {
+                                BuiltInAdbHelper.runShellCommand(
+                                    "cmd media_session dispatch play >/dev/null 2>&1 || true"
+                                )
+                            }
+                        }
+                    } else {
+                        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT))
+                        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT))
+                    }
+                } finally {
+                    audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+                    Thread.sleep(1500L)
+                    mainHandler.post {
+                        try {
+                            activeBrowser?.disconnect()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
             }
         }
 
@@ -155,16 +171,6 @@ class SpotifyAdSkipperService : NotificationListenerService() {
             return try {
                 val intent = Intent("android.media.browse.MediaBrowserService").setPackage(pkg)
                 val info = context.packageManager.queryIntentServices(intent, 0).firstOrNull()?.serviceInfo
-                if (info != null) ComponentName(info.packageName, info.name) else null
-            } catch (_: Exception) {
-                null
-            }
-        }
-
-        private fun resolveMediaButtonReceiver(context: Context, pkg: String): ComponentName? {
-            return try {
-                val intent = Intent(Intent.ACTION_MEDIA_BUTTON).setPackage(pkg)
-                val info = context.packageManager.queryBroadcastReceivers(intent, 0).firstOrNull()?.activityInfo
                 if (info != null) ComponentName(info.packageName, info.name) else null
             } catch (_: Exception) {
                 null
@@ -198,19 +204,31 @@ class SpotifyAdSkipperService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         val pkg = sbn.packageName ?: return
-        val extras = sbn.notification?.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
 
-        if (pkg != packageName && pkg !in SPOTIFY_PACKAGES) {
-            if (!BuiltInAdbHelper.isConnected && BuiltInAdbHelper.pairingPort > 0) {
+        if (pkg !in SPOTIFY_PACKAGES) {
+            if (pkg != packageName && !BuiltInAdbHelper.isConnected && BuiltInAdbHelper.pairingPort > 0) {
+                val extras = sbn.notification?.extras ?: return
+                val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+                val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
                 BuiltInAdbHelper.tryAutoPairFromText(applicationContext, "$title $text")
             }
             return
         }
 
         if (!isSkipperEnabled) return
+
+        val extras = sbn.notification?.extras ?: return
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+
+        val signature = "$title|$text|$subText"
+        val now = System.currentTimeMillis()
+        if (signature == lastNotificationSignature && now - lastNotificationTime < 1500L) {
+            return
+        }
+        lastNotificationSignature = signature
+        lastNotificationTime = now
 
         @Suppress("DEPRECATION")
         val token = extras.getParcelable<MediaSession.Token>(Notification.EXTRA_MEDIA_SESSION)
