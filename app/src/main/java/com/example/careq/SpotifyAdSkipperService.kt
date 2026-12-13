@@ -41,10 +41,8 @@ class SpotifyAdSkipperService : NotificationListenerService() {
             if (BuiltInAdbHelper.connectPort > 0) {
                 thread {
                     try {
-                        // 1. Mute suara iklan seketika
                         audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
 
-                        // 2. Force-stop Spotify di balik layar & bangunkan service audionya
                         val bootCmd = """
                             am force-stop $pkg
                             sleep 0.45
@@ -56,7 +54,6 @@ class SpotifyAdSkipperService : NotificationListenerService() {
 
                         BuiltInAdbHelper.runShellCommand(bootCmd)
 
-                        // 3. Loop pastikan lagu benar-benar berputar (atasi bug stuck pause setelah cold-start)
                         for (attempt in 1..6) {
                             Thread.sleep(450L)
                             if (audioManager.isMusicActive) {
@@ -70,7 +67,6 @@ class SpotifyAdSkipperService : NotificationListenerService() {
                             audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
                         }
                     } finally {
-                        // 4. Kembalikan suara musik
                         audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
                     }
                 }
@@ -88,13 +84,21 @@ class SpotifyAdSkipperService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        if (!isSkipperEnabled || sbn == null) return
+        if (sbn == null) return
         val pkg = sbn.packageName ?: return
-        if (pkg !in SPOTIFY_PACKAGES) return
-
         val extras = sbn.notification?.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+
+        // Deteksi otomatis kode pairing 6 digit jika sistem memunculkannya di notifikasi
+        if (pkg != packageName && pkg !in SPOTIFY_PACKAGES) {
+            if (!BuiltInAdbHelper.isConnected && BuiltInAdbHelper.pairingPort > 0) {
+                BuiltInAdbHelper.tryAutoPairFromText(applicationContext, "$title $text")
+            }
+            return
+        }
+
+        if (!isSkipperEnabled) return
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
 
         @Suppress("DEPRECATION")
