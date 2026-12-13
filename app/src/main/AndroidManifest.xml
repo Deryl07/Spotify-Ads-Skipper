@@ -35,6 +35,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Activity Transparan Auto-Baca Clipboard Saat Ketuk Paste & Pair -->
+        <activity
+            android:name=".ClipboardPairActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- Service 33-Band EQ + Monitor Bluetooth -->
         <service
             android:name=".EqForegroundService"
