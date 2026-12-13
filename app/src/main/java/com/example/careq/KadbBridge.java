@@ -69,12 +69,56 @@ public final class KadbBridge {
         updated |= patchFilesInDir(appContext.getNoBackupFilesDir(), CUSTOM_DEVICE_LABEL);
         updated |= patchSharedPrefs(appContext, CUSTOM_DEVICE_LABEL);
 
-        if (updated) {
-            clearCachedKeyPairField(kadbClass, null);
-            for (Object singleton : getSingletonTargets(kadbClass)) {
-                clearCachedKeyPairField(singleton.getClass(), singleton);
+        // Jika file kunci belum terbentuk, pancing inisialisasi keypair Kadb lebih dulu lalu patch hasilnya
+        if (!updated) {
+            try {
+                Object dummy = invokeKotlinMethod(kadbClass, "create", appContext, new Object[]{"127.0.0.1", 0});
+                if (dummy != null) {
+                    try {
+                        invokeInstance(dummy, "close", appContext, new Object[0]);
+                    } catch (Exception ignored) {
+                    }
+                }
+            } catch (Exception ignored) {
             }
+            updated |= patchFilesInDir(appContext.getFilesDir(), CUSTOM_DEVICE_LABEL);
+            updated |= patchFilesInDir(appContext.getNoBackupFilesDir(), CUSTOM_DEVICE_LABEL);
+            updated |= patchSharedPrefs(appContext, CUSTOM_DEVICE_LABEL);
+        }
+
+        patchInMemoryKeyPair(kadbClass, null, CUSTOM_DEVICE_LABEL);
+        for (Object singleton : getSingletonTargets(kadbClass)) {
+            patchInMemoryKeyPair(singleton.getClass(), singleton, CUSTOM_DEVICE_LABEL);
+        }
+
+        if (updated) {
             invokeInitMethods(kadbClass, appContext);
+        }
+    }
+
+    private static void patchInMemoryKeyPair(Class<?> clazz, Object target, String newLabel) {
+        for (Field f : clazz.getDeclaredFields()) {
+            try {
+                f.setAccessible(true);
+                Object val = f.get(target);
+                if (val == null) continue;
+                String typeName = val.getClass().getName();
+                if (typeName.endsWith("AdbKeyPair")) {
+                    for (Field kf : val.getClass().getDeclaredFields()) {
+                        if (kf.getType() == String.class) {
+                            kf.setAccessible(true);
+                            String str = (String) kf.get(val);
+                            if (str != null && str.contains("@Kadb")) {
+                                kf.set(val, str.replaceAll("\\S+@Kadb", newLabel));
+                            }
+                        }
+                    }
+                    if (!Modifier.isFinal(f.getModifiers())) {
+                        f.set(target, null);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
         }
     }
 
@@ -103,19 +147,6 @@ public final class KadbBridge {
             try {
                 tryInvoke(singleton, singleton.getClass(), "init", appContext, new Object[]{appContext}, false);
             } catch (Exception ignored) {
-            }
-        }
-    }
-
-    private static void clearCachedKeyPairField(Class<?> clazz, Object target) {
-        for (Field f : clazz.getDeclaredFields()) {
-            if (Modifier.isFinal(f.getModifiers())) continue;
-            if (f.getType().getName().endsWith("AdbKeyPair")) {
-                try {
-                    f.setAccessible(true);
-                    f.set(target, null);
-                } catch (Exception ignored) {
-                }
             }
         }
     }
