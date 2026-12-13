@@ -22,6 +22,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
+import java.net.Inet4Address
 import kotlin.concurrent.thread
 
 object BuiltInAdbHelper {
@@ -67,6 +68,9 @@ object BuiltInAdbHelper {
 
     @Volatile
     private var lastAutoTriedCode: String = ""
+
+    @Volatile
+    private var lastConnectError: String = ""
 
     fun startDiscovery(context: Context) {
         val appContext = context.applicationContext
@@ -127,7 +131,12 @@ object BuiltInAdbHelper {
                     override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
 
                     override fun onServiceResolved(info: NsdServiceInfo) {
-                        val hostAddr = info.host?.hostAddress ?: "127.0.0.1"
+                        val hostObj = info.host
+                        val hostAddr = if (hostObj is Inet4Address) {
+                            hostObj.hostAddress ?: "127.0.0.1"
+                        } else {
+                            "127.0.0.1"
+                        }
                         val port = info.port
                         if (port <= 0) return
 
@@ -235,7 +244,8 @@ object BuiltInAdbHelper {
                         onResult(true, "ADB Terhubung ✓ Skip iklan & baterai Unrestricted aktif!")
                     }
                 } else {
-                    statusMessage = "Pairing sukses! Nyalakan ulang saklar Wireless Debugging jika belum konek."
+                    val detail = if (lastConnectError.isNotEmpty()) " ($lastConnectError)" else ""
+                    statusMessage = "Pairing sukses! Nyalakan ulang saklar Wireless Debugging jika belum konek$detail"
                     notifyUi()
                     mainHandler.post {
                         onResult(true, "Pairing berhasil! Matikan lalu nyalakan saklar Wireless Debugging jika belum konek.")
@@ -271,6 +281,8 @@ object BuiltInAdbHelper {
                 if (appContext != null) {
                     applyUnrestrictedBatteryInternal(appContext)
                 }
+            } else if (lastConnectError.isNotEmpty()) {
+                statusMessage = "Gagal konek port $connectPort : $lastConnectError"
             }
             notifyUi()
             if (onDone != null) {
@@ -281,11 +293,23 @@ object BuiltInAdbHelper {
 
     private fun testShellInternal(): Boolean {
         if (connectPort <= 0) return false
-        return try {
-            KadbBridge.runShell(savedAppContext, connectHost, connectPort, "echo ok") == 0
-        } catch (_: Exception) {
-            false
+        val candidates = if (connectHost == "127.0.0.1") {
+            listOf("127.0.0.1")
+        } else {
+            listOf(connectHost, "127.0.0.1")
         }
+        for (host in candidates) {
+            try {
+                if (KadbBridge.runShell(savedAppContext, host, connectPort, "echo ok") == 0) {
+                    connectHost = host
+                    lastConnectError = ""
+                    return true
+                }
+            } catch (e: Exception) {
+                lastConnectError = e.message ?: e.javaClass.simpleName
+            }
+        }
+        return false
     }
 
     fun runShellCommand(command: String): Boolean {
