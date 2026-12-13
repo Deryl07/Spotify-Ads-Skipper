@@ -65,6 +65,9 @@ object BuiltInAdbHelper {
     private var connectListener: NsdManager.DiscoveryListener? = null
     private var isScanning = false
 
+    @Volatile
+    private var lastAutoTriedCode: String = ""
+
     fun startDiscovery(context: Context) {
         val appContext = context.applicationContext
         savedAppContext = appContext
@@ -161,6 +164,15 @@ object BuiltInAdbHelper {
         }
     }
 
+    fun tryAutoPairFromText(context: Context, rawText: String) {
+        if (isConnected || pairingPort <= 0) return
+        val match = Regex("\\b(\\d{6})\\b").find(rawText) ?: return
+        val code = match.groupValues[1]
+        if (code == lastAutoTriedCode) return
+        lastAutoTriedCode = code
+        pairAndConnect(context.applicationContext, code, null) { _, _ -> }
+    }
+
     fun pairAndConnect(
         context: Context,
         pairingCode: String,
@@ -193,13 +205,13 @@ object BuiltInAdbHelper {
                 statusMessage = "Port pairing belum terdeteksi"
                 notifyUi()
                 mainHandler.post {
-                    onResult(false, "Port belum terdeteksi. Ketik 'PORT KODE' di notif (contoh: 36785 $cleanCode).")
+                    onResult(false, "Port belum terdeteksi. Ketik 'PORT KODE' di notif (contoh: 34491 $cleanCode).")
                 }
                 return@thread
             }
 
             try {
-                KadbBridge.pair(pairingHost, targetPort, cleanCode)
+                KadbBridge.pair(appContext, pairingHost, targetPort, cleanCode)
                 Thread.sleep(450L)
 
                 var ok = connectPort > 0 && testShellInternal()
@@ -270,7 +282,7 @@ object BuiltInAdbHelper {
     private fun testShellInternal(): Boolean {
         if (connectPort <= 0) return false
         return try {
-            KadbBridge.runShell(connectHost, connectPort, "echo ok") == 0
+            KadbBridge.runShell(savedAppContext, connectHost, connectPort, "echo ok") == 0
         } catch (_: Exception) {
             false
         }
@@ -282,7 +294,7 @@ object BuiltInAdbHelper {
             return false
         }
         return try {
-            val exitCode = KadbBridge.runShell(connectHost, connectPort, command)
+            val exitCode = KadbBridge.runShell(savedAppContext, connectHost, connectPort, command)
             isConnected = true
             exitCode == 0
         } catch (e: Exception) {
@@ -343,6 +355,16 @@ object BuiltInAdbHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val pasteIntent = Intent(appContext, ClipboardPairActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
+        }
+        val pastePending = PendingIntent.getActivity(
+            appContext,
+            13,
+            pasteIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val remoteInput = RemoteInput.Builder(AdbPairingReceiver.KEY_PAIRING_CODE)
             .setLabel("Paste 6 digit kode (atau: port kode)")
             .build()
@@ -359,7 +381,7 @@ object BuiltInAdbHelper {
 
         val replyAction = NotificationCompat.Action.Builder(
             android.R.drawable.ic_menu_send,
-            "Input Kode Pairing",
+            "Input Manual",
             replyPending
         )
             .addRemoteInput(remoteInput)
@@ -386,7 +408,7 @@ object BuiltInAdbHelper {
         val body = if (isConnected) {
             "Spotify Ads Skipper siap di balik layar."
         } else {
-            "Ketuk 'Input Kode Pairing' di bawah untuk paste kode 6 digit langsung."
+            "Salin kode 6 digit di pengaturan lalu ketuk 'Paste & Pair'."
         }
 
         val notif = NotificationCompat.Builder(appContext, CHANNEL_ID)
@@ -396,6 +418,7 @@ object BuiltInAdbHelper {
             .setContentIntent(openAppPending)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
+            .addAction(android.R.drawable.ic_menu_edit, "Paste & Pair", pastePending)
             .addAction(replyAction)
             .addAction(android.R.drawable.ic_popup_sync, "Scan Port", refreshPending)
             .build()
