@@ -17,6 +17,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import android.view.KeyEvent
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 class SpotifyAdSkipperService : NotificationListenerService() {
@@ -54,7 +55,7 @@ class SpotifyAdSkipperService : NotificationListenerService() {
             thread {
                 var activeBrowser: MediaBrowser? = null
                 var activeController: MediaController? = null
-                @Volatile var browserConnected = false
+                val browserConnected = AtomicBoolean(false)
 
                 fun connectMediaBrowserInBackground() {
                     if (browserComponent == null) return
@@ -69,7 +70,7 @@ class SpotifyAdSkipperService : NotificationListenerService() {
                             val callback = object : MediaBrowser.ConnectionCallback() {
                                 override fun onConnected() {
                                     try {
-                                        browserConnected = true
+                                        browserConnected.set(true)
                                         val token = browserRef?.sessionToken ?: return
                                         val controller = MediaController(appContext, token)
                                         activeController = controller
@@ -81,11 +82,11 @@ class SpotifyAdSkipperService : NotificationListenerService() {
                                 }
 
                                 override fun onConnectionSuspended() {
-                                    browserConnected = false
+                                    browserConnected.set(false)
                                 }
 
                                 override fun onConnectionFailed() {
-                                    browserConnected = false
+                                    browserConnected.set(false)
                                 }
                             }
 
@@ -115,13 +116,12 @@ class SpotifyAdSkipperService : NotificationListenerService() {
                         BuiltInAdbHelper.runShellCommand(
                             "cmd deviceidle tempwhitelist $pkg >/dev/null 2>&1 || true; am force-stop $pkg"
                         )
-                        // Tunggu proses lama benar-benar berhenti sebelum bind ulang
                         Thread.sleep(700L)
 
                         // 3. Bangunkan layanan audio Spotify secara silent via bindService (MediaBrowser)
                         connectMediaBrowserInBackground()
 
-                        // 4. Pantau sesi audio di latar belakang hingga lagu berikutnya berputar (tanpa ganggu layar aktif)
+                        // 4. Pantau sesi audio di latar belakang hingga lagu berikutnya berputar
                         for (attempt in 1..16) {
                             Thread.sleep(500L)
 
@@ -132,8 +132,7 @@ class SpotifyAdSkipperService : NotificationListenerService() {
                                 break
                             }
 
-                            // Reconnect MediaBrowser jika Spotify masih cold-boot pada percobaan awal
-                            if (browserComponent != null && !browserConnected && attempt % 3 == 0) {
+                            if (browserComponent != null && !browserConnected.get() && attempt % 3 == 0) {
                                 connectMediaBrowserInBackground()
                             }
 
