@@ -31,6 +31,7 @@ object BuiltInAdbHelper {
     private const val SERVICE_CONNECT = "_adb-tls-connect._tcp."
     private const val CHANNEL_ID = "adb_pairing_channel"
     private const val NOTIF_ID = 2026
+    private const val SCAN_TIMEOUT_MS = 25_000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -64,6 +65,8 @@ object BuiltInAdbHelper {
     private var nsdManager: NsdManager? = null
     private var pairingListener: NsdManager.DiscoveryListener? = null
     private var connectListener: NsdManager.DiscoveryListener? = null
+
+    @Volatile
     private var isScanning = false
 
     @Volatile
@@ -72,11 +75,37 @@ object BuiltInAdbHelper {
     @Volatile
     private var lastConnectError: String = ""
 
+    private var lastRenderedNotifKey: String = ""
+
+    private val stopScanRunnable = Runnable {
+        if (isScanning) {
+            Log.d("BuiltInAdbHelper", "Auto-stop mDNS scan untuk hemat baterai")
+            stopDiscovery()
+        }
+    }
+
     fun startDiscovery(context: Context) {
         val appContext = context.applicationContext
         savedAppContext = appContext
         showPairingNotification(appContext)
 
+        // Jika sudah terhubung, tidak perlu menyalakan radar Wi-Fi mDNS lagi
+        if (isConnected && connectPort > 0) {
+            stopDiscovery()
+            return
+        }
+
+        startDiscoveryInternal(appContext)
+    }
+
+    fun restartDiscovery(context: Context) {
+        val appContext = context.applicationContext
+        savedAppContext = appContext
+        stopDiscovery()
+        startDiscoveryInternal(appContext)
+    }
+
+    private fun startDiscoveryInternal(appContext: Context) {
         if (isScanning) return
         val manager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         nsdManager = manager
@@ -96,22 +125,24 @@ object BuiltInAdbHelper {
         } catch (e: Exception) {
             Log.e("BuiltInAdbHelper", "Gagal scan connect mDNS : ${e.message}")
         }
-    }
 
-    fun restartDiscovery(context: Context) {
-        stopDiscovery()
-        startDiscovery(context)
+        // Batasi pemindaian maksimal 25 detik agar tidak menguras baterai
+        mainHandler.removeCallbacks(stopScanRunnable)
+        mainHandler.postDelayed(stopScanRunnable, SCAN_TIMEOUT_MS)
     }
 
     fun stopDiscovery() {
-        val manager = nsdManager ?: return
-        try {
-            pairingListener?.let { manager.stopServiceDiscovery(it) }
-        } catch (_: Exception) {
-        }
-        try {
-            connectListener?.let { manager.stopServiceDiscovery(it) }
-        } catch (_: Exception) {
+        mainHandler.removeCallbacks(stopScanRunnable)
+        val manager = nsdManager
+        if (manager != null) {
+            try {
+                pairingListener?.let { manager.stopServiceDiscovery(it) }
+            } catch (_: Exception) {
+            }
+            try {
+                connectListener?.let { manager.stopServiceDiscovery(it) }
+            } catch (_: Exception) {
+            }
         }
         pairingListener = null
         connectListener = null
@@ -150,6 +181,8 @@ object BuiltInAdbHelper {
                             Log.d("BuiltInAdbHelper", "Port Connect terdeteksi : $hostAddr:$port")
                             if (!isConnected) {
                                 verifyConnectionAsync()
+                            } else {
+                                stopDiscovery()
                             }
                         }
                         notifyUi()
@@ -239,6 +272,7 @@ object BuiltInAdbHelper {
                 if (ok) {
                     statusMessage = "Terhubung ✓ (Port $connectPort)"
                     applyUnrestrictedBatteryInternal(appContext)
+                    mainHandler.post { stopDiscovery() }
                     notifyUi()
                     mainHandler.post {
                         onResult(true, "ADB Terhubung ✓ Skip iklan & baterai Unrestricted aktif!")
@@ -268,6 +302,7 @@ object BuiltInAdbHelper {
         }
         if (connectPort <= 0) {
             isConnected = false
+            savedAppContext?.let { restartDiscovery(it) }
             notifyUi()
             onDone?.invoke(false)
             return
@@ -281,6 +316,7 @@ object BuiltInAdbHelper {
                 if (appContext != null) {
                     applyUnrestrictedBatteryInternal(appContext)
                 }
+                mainHandler.post { stopDiscovery() }
             } else if (lastConnectError.isNotEmpty()) {
                 statusMessage = "Gagal konek port $connectPort : $lastConnectError"
             }
@@ -359,6 +395,25 @@ object BuiltInAdbHelper {
             return
         }
 
+        val title = if (isConnected) {
+            "ADB : TERHUBUNG ✓ (Port $connectPort)"
+        } else {
+            val pText = if (pairingPort > 0) "Port $pairingPort" else "Belum terdeteksi"
+            "ADB : Belum Terhubung • Pairing : $pText"
+        }
+
+        val body = if (isConnected) {
+            "Spotify Ads Skipper siap (Mode Hemat Baterai aktif)."
+        } else {
+            "Ketuk 'Input Kode Pairing' di bawah lalu ketik 6 digit kode."
+        }
+
+        val notifKey = "$title|$body"
+        if (notifKey == lastRenderedNotifKey) {
+            return
+        }
+        lastRenderedNotifKey = notifKey
+
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -411,19 +466,6 @@ object BuiltInAdbHelper {
             refreshIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
-        val title = if (isConnected) {
-            "ADB : TERHUBUNG ✓ (Port $connectPort)"
-        } else {
-            val pText = if (pairingPort > 0) "Port $pairingPort" else "Belum terdeteksi"
-            "ADB : Belum Terhubung • Pairing : $pText"
-        }
-
-        val body = if (isConnected) {
-            "Spotify Ads Skipper siap di balik layar."
-        } else {
-            "Ketuk 'Input Kode Pairing' di bawah lalu ketik 6 digit kode."
-        }
 
         val notif = NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
