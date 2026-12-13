@@ -2,6 +2,7 @@ package com.example.careq;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -64,22 +65,33 @@ public final class KadbBridge {
         if (appContext == null) return;
         invokeInitMethods(kadbClass, appContext);
 
-        boolean updated = patchPubFilesInDir(appContext.getFilesDir(), CUSTOM_DEVICE_LABEL);
+        boolean updated = patchFilesInDir(appContext.getFilesDir(), CUSTOM_DEVICE_LABEL);
+        updated |= patchFilesInDir(appContext.getNoBackupFilesDir(), CUSTOM_DEVICE_LABEL);
         updated |= patchSharedPrefs(appContext, CUSTOM_DEVICE_LABEL);
 
         if (updated) {
             clearCachedKeyPairField(kadbClass, null);
-            try {
-                Field companionField = kadbClass.getField("Companion");
-                companionField.setAccessible(true);
-                Object companion = companionField.get(null);
-                if (companion != null) {
-                    clearCachedKeyPairField(companion.getClass(), companion);
-                }
-            } catch (Exception ignored) {
+            for (Object singleton : getSingletonTargets(kadbClass)) {
+                clearCachedKeyPairField(singleton.getClass(), singleton);
             }
             invokeInitMethods(kadbClass, appContext);
         }
+    }
+
+    private static List<Object> getSingletonTargets(Class<?> clazz) {
+        List<Object> targets = new ArrayList<>();
+        for (String fieldName : new String[]{"INSTANCE", "Companion"}) {
+            try {
+                Field f = clazz.getField(fieldName);
+                f.setAccessible(true);
+                Object val = f.get(null);
+                if (val != null && !targets.contains(val)) {
+                    targets.add(val);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return targets;
     }
 
     private static void invokeInitMethods(Class<?> kadbClass, Context appContext) {
@@ -87,14 +99,11 @@ public final class KadbBridge {
             tryInvoke(null, kadbClass, "init", appContext, new Object[]{appContext}, true);
         } catch (Exception ignored) {
         }
-        try {
-            Field companionField = kadbClass.getField("Companion");
-            companionField.setAccessible(true);
-            Object companion = companionField.get(null);
-            if (companion != null) {
-                tryInvoke(companion, companion.getClass(), "init", appContext, new Object[]{appContext}, false);
+        for (Object singleton : getSingletonTargets(kadbClass)) {
+            try {
+                tryInvoke(singleton, singleton.getClass(), "init", appContext, new Object[]{appContext}, false);
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
     }
 
@@ -111,24 +120,23 @@ public final class KadbBridge {
         }
     }
 
-    private static boolean patchPubFilesInDir(File dir, String newLabel) {
+    private static boolean patchFilesInDir(File dir, String newLabel) {
         if (dir == null || !dir.exists() || !dir.isDirectory()) return false;
         boolean changed = false;
         File[] files = dir.listFiles();
         if (files == null) return false;
 
+        String modelTag = Build.MODEL + "@Kadb";
         for (File f : files) {
             if (f.isDirectory()) {
-                changed |= patchPubFilesInDir(f, newLabel);
-            } else if (f.getName().endsWith(".pub")) {
+                changed |= patchFilesInDir(f, newLabel);
+            } else if (f.isFile() && f.length() > 0 && f.length() < 65536) {
                 try {
-                    String content = readUtf8File(f).trim();
-                    int spaceIdx = content.indexOf(' ');
-                    if (spaceIdx > 0) {
-                        String base64Key = content.substring(0, spaceIdx).trim();
-                        String currentLabel = content.substring(spaceIdx + 1).trim();
-                        if (!newLabel.equals(currentLabel)) {
-                            writeUtf8File(f, base64Key + " " + newLabel + "\n");
+                    String content = readUtf8File(f);
+                    if (content.contains("@Kadb") || content.contains(modelTag)) {
+                        String replaced = content.replaceAll("\\S+@Kadb", newLabel);
+                        if (!replaced.equals(content)) {
+                            writeUtf8File(f, replaced);
                             changed = true;
                         }
                     }
@@ -202,16 +210,9 @@ public final class KadbBridge {
             return res;
         }
 
-        Object companion = null;
-        try {
-            Field companionField = clazz.getField("Companion");
-            companionField.setAccessible(true);
-            companion = companionField.get(null);
-        } catch (Exception ignored) {
-        }
-
-        if (companion != null) {
-            res = tryInvokeDefault(companion, companion.getClass(), methodName + "$default", appContext, baseArgs);
+        List<Object> singletons = getSingletonTargets(clazz);
+        for (Object singleton : singletons) {
+            res = tryInvokeDefault(singleton, singleton.getClass(), methodName + "$default", appContext, baseArgs);
             if (res != NOT_FOUND) {
                 return res;
             }
@@ -221,8 +222,8 @@ public final class KadbBridge {
         if (res != NOT_FOUND) {
             return res;
         }
-        if (companion != null) {
-            res = tryInvoke(companion, companion.getClass(), methodName, appContext, baseArgs, false);
+        for (Object singleton : singletons) {
+            res = tryInvoke(singleton, singleton.getClass(), methodName, appContext, baseArgs, false);
             if (res != NOT_FOUND) {
                 return res;
             }
