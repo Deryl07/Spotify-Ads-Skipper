@@ -355,18 +355,8 @@ object BuiltInAdbHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val pasteIntent = Intent(appContext, ClipboardPairActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
-        }
-        val pastePending = PendingIntent.getActivity(
-            appContext,
-            13,
-            pasteIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
         val remoteInput = RemoteInput.Builder(AdbPairingReceiver.KEY_PAIRING_CODE)
-            .setLabel("Paste 6 digit kode (atau: port kode)")
+            .setLabel("Ketik 6 digit kode (atau: port kode)")
             .build()
 
         val replyIntent = Intent(appContext, AdbPairingReceiver::class.java).apply {
@@ -381,7 +371,7 @@ object BuiltInAdbHelper {
 
         val replyAction = NotificationCompat.Action.Builder(
             android.R.drawable.ic_menu_send,
-            "Input Manual",
+            "Input Kode Pairing",
             replyPending
         )
             .addRemoteInput(remoteInput)
@@ -408,7 +398,7 @@ object BuiltInAdbHelper {
         val body = if (isConnected) {
             "Spotify Ads Skipper siap di balik layar."
         } else {
-            "Salin kode 6 digit di pengaturan lalu ketuk 'Paste & Pair'."
+            "Ketuk 'Input Kode Pairing' di bawah lalu ketik 6 digit kode."
         }
 
         val notif = NotificationCompat.Builder(appContext, CHANNEL_ID)
@@ -418,7 +408,6 @@ object BuiltInAdbHelper {
             .setContentIntent(openAppPending)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
-            .addAction(android.R.drawable.ic_menu_edit, "Paste & Pair", pastePending)
             .addAction(replyAction)
             .addAction(android.R.drawable.ic_popup_sync, "Scan Port", refreshPending)
             .build()
