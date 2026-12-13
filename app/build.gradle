@@ -53,20 +53,6 @@ android {
     }
 }
 
-configurations.all {
-    resolutionStrategy {
-        force 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
-        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.24'
-        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.24'
-        force 'org.jetbrains.kotlin:kotlin-stdlib-common:1.9.24'
-        force 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3'
-        force 'org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.7.3'
-        force 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
-        force 'com.squareup.okio:okio:3.6.0'
-        force 'com.squareup.okio:okio-jvm:3.6.0'
-    }
-}
-
 dependencies {
     implementation 'androidx.core:core-ktx:1.13.1'
     implementation 'androidx.appcompat:appcompat:1.7.0'
