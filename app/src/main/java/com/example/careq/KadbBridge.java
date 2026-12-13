@@ -1,11 +1,13 @@
 package com.example.careq;
 
 import android.content.Context;
-import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import kotlin.coroutines.Continuation;
@@ -58,6 +60,7 @@ public final class KadbBridge {
         }
         try {
             Field companionField = kadbClass.getField("Companion");
+            companionField.setAccessible(true);
             Object companion = companionField.get(null);
             if (companion != null) {
                 tryInvoke(companion, companion.getClass(), "init", appContext, new Object[]{appContext}, false);
@@ -75,6 +78,7 @@ public final class KadbBridge {
         Object companion = null;
         try {
             Field companionField = clazz.getField("Companion");
+            companionField.setAccessible(true);
             companion = companionField.get(null);
         } catch (Exception ignored) {
         }
@@ -100,15 +104,50 @@ public final class KadbBridge {
     }
 
     private static Object invokeInstance(Object target, String methodName, Context appContext, Object[] baseArgs) throws Exception {
-        Object res = tryInvoke(target, target.getClass(), methodName, appContext, baseArgs, false);
-        if (res != NOT_FOUND) {
-            return res;
+        for (Class<?> type : getAllTypes(target.getClass())) {
+            Object res = tryInvokeDefault(target, type, methodName + "$default", appContext, baseArgs);
+            if (res != NOT_FOUND) {
+                return res;
+            }
+        }
+        for (Class<?> type : getAllTypes(target.getClass())) {
+            Object res = tryInvoke(target, type, methodName, appContext, baseArgs, false);
+            if (res != NOT_FOUND) {
+                return res;
+            }
         }
         throw new NoSuchMethodException("Method instance tidak ditemukan: " + methodName);
     }
 
+    private static List<Class<?>> getAllTypes(Class<?> start) {
+        List<Class<?>> result = new ArrayList<>();
+        Class<?> curr = start;
+        while (curr != null && curr != Object.class) {
+            if (!result.contains(curr)) {
+                result.add(curr);
+            }
+            for (Class<?> iface : curr.getInterfaces()) {
+                if (!result.contains(iface)) {
+                    result.add(iface);
+                }
+            }
+            curr = curr.getSuperclass();
+        }
+        return result;
+    }
+
+    private static List<Method> getAllMethods(Class<?> clazz) {
+        List<Method> methods = new ArrayList<>(Arrays.asList(clazz.getMethods()));
+        for (Method dm : clazz.getDeclaredMethods()) {
+            if (!methods.contains(dm)) {
+                methods.add(dm);
+            }
+        }
+        return methods;
+    }
+
     private static Object tryInvokeDefault(Object receiver, Class<?> ownerClass, String defaultName, Context appContext, Object[] baseArgs) throws Exception {
-        for (Method m : ownerClass.getMethods()) {
+        for (Method m : getAllMethods(ownerClass)) {
             if (!m.getName().equals(defaultName)) continue;
             if (!Modifier.isStatic(m.getModifiers())) continue;
 
@@ -123,7 +162,6 @@ public final class KadbBridge {
             int maskIdx = paramTypes.length - 2;
             if (paramTypes[maskIdx] != int.class || paramTypes[markerIdx] != Object.class) continue;
 
-            // Di bytecode Kotlin suspend $default, Continuation berada tepat sebelum $mask dan $handler
             boolean hasCont = (maskIdx - 1 >= offset)
                     && Continuation.class.isAssignableFrom(paramTypes[maskIdx - 1]);
             int contIdx = hasCont ? (maskIdx - 1) : -1;
@@ -143,13 +181,8 @@ public final class KadbBridge {
                     finalArgs[offset + k] = baseArgs[k];
                 }
                 for (int k = baseArgs.length; k < kotlinParamCount; k++) {
-                    Object customVal = resolveCustomParam(paramTypes[offset + k], appContext);
-                    if (customVal != null) {
-                        finalArgs[offset + k] = customVal;
-                    } else {
-                        finalArgs[offset + k] = getZeroValue(paramTypes[offset + k]);
-                        mask |= (1 << k);
-                    }
+                    finalArgs[offset + k] = getZeroValue(paramTypes[offset + k]);
+                    mask |= (1 << k);
                 }
                 matched = true;
             } else if (kotlinParamCount >= baseArgs.length + 1
@@ -160,13 +193,8 @@ public final class KadbBridge {
                     finalArgs[offset + 1 + k] = baseArgs[k];
                 }
                 for (int k = baseArgs.length + 1; k < kotlinParamCount; k++) {
-                    Object customVal = resolveCustomParam(paramTypes[offset + k], appContext);
-                    if (customVal != null) {
-                        finalArgs[offset + k] = customVal;
-                    } else {
-                        finalArgs[offset + k] = getZeroValue(paramTypes[offset + k]);
-                        mask |= (1 << k);
-                    }
+                    finalArgs[offset + k] = getZeroValue(paramTypes[offset + k]);
+                    mask |= (1 << k);
                 }
                 matched = true;
             }
@@ -191,7 +219,7 @@ public final class KadbBridge {
         Method chosen = null;
         boolean prependContext = false;
 
-        for (Method m : clazz.getMethods()) {
+        for (Method m : getAllMethods(clazz)) {
             if (!m.getName().equals(methodName)) continue;
             if (mustBeStatic && !Modifier.isStatic(m.getModifiers())) continue;
 
@@ -230,8 +258,16 @@ public final class KadbBridge {
             if (Continuation.class.isAssignableFrom(pt)) {
                 continuation = new BlockingContinuation();
                 finalArgs[i] = continuation;
+            } else if (pt == int.class || pt == Integer.class) {
+                finalArgs[i] = 5000;
+            } else if (pt == long.class || pt == Long.class) {
+                finalArgs[i] = 5000L;
+            } else if (pt == boolean.class || pt == Boolean.class) {
+                finalArgs[i] = false;
+            } else if (Context.class.isAssignableFrom(pt)) {
+                finalArgs[i] = appContext;
             } else {
-                finalArgs[i] = resolveCustomParam(pt, appContext);
+                finalArgs[i] = null;
             }
         }
 
@@ -240,6 +276,7 @@ public final class KadbBridge {
 
     private static Object executeMethod(Method method, Object target, Object[] finalArgs, BlockingContinuation continuation) throws Exception {
         try {
+            method.setAccessible(true);
             Object rawResult = method.invoke(target, finalArgs);
             if (continuation != null) {
                 if (rawResult == IntrinsicsKt.getCOROUTINE_SUSPENDED()) {
@@ -247,6 +284,7 @@ public final class KadbBridge {
                 }
                 if (rawResult != null && "kotlin.Result$Failure".equals(rawResult.getClass().getName())) {
                     Field exField = rawResult.getClass().getField("exception");
+                    exField.setAccessible(true);
                     Throwable t = (Throwable) exField.get(rawResult);
                     if (t instanceof Exception) throw (Exception) t;
                     throw new RuntimeException(t);
@@ -260,53 +298,6 @@ public final class KadbBridge {
             }
             throw new RuntimeException(cause);
         }
-    }
-
-    private static Object resolveCustomParam(Class<?> pt, Context appContext) {
-        if (pt == int.class || pt == Integer.class) return 5000;
-        if (pt == long.class || pt == Long.class) return 5000L;
-        if (pt == boolean.class || pt == Boolean.class) return false;
-        if (Context.class.isAssignableFrom(pt)) return appContext;
-
-        if (appContext != null && pt.getName().endsWith("AdbKeyPair")) {
-            try {
-                File priv = new File(appContext.getFilesDir(), "adbkey");
-                File pub = new File(appContext.getFilesDir(), "adbkey.pub");
-                if (priv.exists() && pub.exists()) {
-                    Object kp = callFactory(pt, "read", new Object[]{priv, pub});
-                    if (kp != null) return kp;
-                }
-                Object kp = callFactory(pt, "generate", new Object[]{priv, pub});
-                if (kp != null) return kp;
-                kp = callFactory(pt, "generate", new Object[0]);
-                if (kp != null) return kp;
-                try {
-                    return pt.getConstructor(File.class, File.class).newInstance(priv, pub);
-                } catch (Exception ignored) {
-                }
-                return pt.getConstructor().newInstance();
-            } catch (Exception ignored) {
-            }
-        }
-        return null;
-    }
-
-    private static Object callFactory(Class<?> clazz, String name, Object[] args) {
-        try {
-            Object res = tryInvoke(null, clazz, name, null, args, true);
-            if (res != NOT_FOUND && res != null) return res;
-        } catch (Exception ignored) {
-        }
-        try {
-            Field f = clazz.getField("Companion");
-            Object comp = f.get(null);
-            if (comp != null) {
-                Object res = tryInvoke(comp, comp.getClass(), name, null, args, false);
-                if (res != NOT_FOUND && res != null) return res;
-            }
-        } catch (Exception ignored) {
-        }
-        return null;
     }
 
     private static Object getZeroValue(Class<?> pt) {
@@ -349,6 +340,7 @@ public final class KadbBridge {
             if (result != null && "kotlin.Result$Failure".equals(result.getClass().getName())) {
                 try {
                     Field exField = result.getClass().getField("exception");
+                    exField.setAccessible(true);
                     failureThrowable = (Throwable) exField.get(result);
                 } catch (Throwable t) {
                     failureThrowable = t;
