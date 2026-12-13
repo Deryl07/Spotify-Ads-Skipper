@@ -1,5 +1,7 @@
 package com.example.careq;
 
+import android.content.Context;
+import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -18,41 +20,80 @@ public final class KadbBridge {
     private KadbBridge() {
     }
 
-    public static void pair(String host, int port, String pairingCode) throws Exception {
+    public static void pair(Context context, String host, int port, String pairingCode) throws Exception {
+        Context appContext = (context != null) ? context.getApplicationContext() : null;
         Class<?> kadbClass = Class.forName("com.flyfishxu.kadb.Kadb");
-        invokeStaticOrCompanion(kadbClass, "pair", new Object[]{host, port, pairingCode});
+        tryInitKadb(kadbClass, appContext);
+        invokeKotlinMethod(kadbClass, "pair", appContext, new Object[]{host, port, pairingCode});
     }
 
-    public static int runShell(String host, int port, String command) throws Exception {
+    public static int runShell(Context context, String host, int port, String command) throws Exception {
+        Context appContext = (context != null) ? context.getApplicationContext() : null;
         Class<?> kadbClass = Class.forName("com.flyfishxu.kadb.Kadb");
-        Object kadb = invokeStaticOrCompanion(kadbClass, "create", new Object[]{host, port});
+        tryInitKadb(kadbClass, appContext);
+        Object kadb = invokeKotlinMethod(kadbClass, "create", appContext, new Object[]{host, port});
         if (kadb == null) {
             throw new IllegalStateException("Gagal membuat koneksi Kadb");
         }
         try {
-            Object response = invokeInstance(kadb, "shell", new Object[]{command});
+            Object response = invokeInstance(kadb, "shell", appContext, new Object[]{command});
             if (response == null) {
                 return -1;
             }
-            Object code = invokeInstance(response, "getExitCode", new Object[0]);
+            Object code = invokeInstance(response, "getExitCode", appContext, new Object[0]);
             return (code instanceof Number) ? ((Number) code).intValue() : -1;
         } finally {
             try {
-                invokeInstance(kadb, "close", new Object[0]);
+                invokeInstance(kadb, "close", appContext, new Object[0]);
             } catch (Exception ignored) {
             }
         }
     }
 
-    private static Object invokeStaticOrCompanion(Class<?> clazz, String methodName, Object[] baseArgs) throws Exception {
-        Object res = tryInvoke(null, clazz, methodName, baseArgs, true);
+    private static void tryInitKadb(Class<?> kadbClass, Context appContext) {
+        if (appContext == null) return;
+        try {
+            tryInvoke(null, kadbClass, "init", appContext, new Object[]{appContext}, true);
+        } catch (Exception ignored) {
+        }
+        try {
+            Field companionField = kadbClass.getField("Companion");
+            Object companion = companionField.get(null);
+            if (companion != null) {
+                tryInvoke(companion, companion.getClass(), "init", appContext, new Object[]{appContext}, false);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static Object invokeKotlinMethod(Class<?> clazz, String methodName, Context appContext, Object[] baseArgs) throws Exception {
+        // 1. Coba panggil metode $default Kotlin terlebih dahulu (mengisi nilai default otomatis)
+        Object res = tryInvokeDefault(null, clazz, methodName + "$default", appContext, baseArgs);
         if (res != NOT_FOUND) {
             return res;
         }
-        Field companionField = clazz.getField("Companion");
-        Object companion = companionField.get(null);
+
+        Object companion = null;
+        try {
+            Field companionField = clazz.getField("Companion");
+            companion = companionField.get(null);
+        } catch (Exception ignored) {
+        }
+
         if (companion != null) {
-            res = tryInvoke(companion, companion.getClass(), methodName, baseArgs, false);
+            res = tryInvokeDefault(companion, companion.getClass(), methodName + "$default", appContext, baseArgs);
+            if (res != NOT_FOUND) {
+                return res;
+            }
+        }
+
+        // 2. Coba panggil metode langsung pada class utama / Companion
+        res = tryInvoke(null, clazz, methodName, appContext, baseArgs, true);
+        if (res != NOT_FOUND) {
+            return res;
+        }
+        if (companion != null) {
+            res = tryInvoke(companion, companion.getClass(), methodName, appContext, baseArgs, false);
             if (res != NOT_FOUND) {
                 return res;
             }
@@ -60,66 +101,133 @@ public final class KadbBridge {
         throw new NoSuchMethodException("Method tidak ditemukan: " + methodName);
     }
 
-    private static Object invokeInstance(Object target, String methodName, Object[] baseArgs) throws Exception {
-        Object res = tryInvoke(target, target.getClass(), methodName, baseArgs, false);
+    private static Object invokeInstance(Object target, String methodName, Context appContext, Object[] baseArgs) throws Exception {
+        Object res = tryInvoke(target, target.getClass(), methodName, appContext, baseArgs, false);
         if (res != NOT_FOUND) {
             return res;
         }
         throw new NoSuchMethodException("Method instance tidak ditemukan: " + methodName);
     }
 
-    private static Object tryInvoke(Object target, Class<?> clazz, String methodName, Object[] baseArgs, boolean mustBeStatic) throws Exception {
-        Method exactSync = null;
-        Method exactSuspend = null;
-        Method fallbackMatch = null;
+    private static Object tryInvokeDefault(Object receiver, Class<?> ownerClass, String defaultName, Context appContext, Object[] baseArgs) throws Exception {
+        for (Method m : ownerClass.getMethods()) {
+            if (!m.getName().equals(defaultName)) continue;
+            if (!Modifier.isStatic(m.getModifiers())) continue;
+
+            Class<?>[] paramTypes = m.getParameterTypes();
+            int offset = (receiver != null) ? 1 : 0;
+            if (receiver != null && (paramTypes.length < 1 || !paramTypes[0].isInstance(receiver))) {
+                continue;
+            }
+
+            boolean hasCont = paramTypes.length > 0 && Continuation.class.isAssignableFrom(paramTypes[paramTypes.length - 1]);
+            int markerIdx = hasCont ? paramTypes.length - 2 : paramTypes.length - 1;
+            int maskIdx = markerIdx - 1;
+            if (maskIdx < offset) continue;
+            if (paramTypes[maskIdx] != int.class || paramTypes[markerIdx] != Object.class) continue;
+
+            int kotlinParamCount = maskIdx - offset;
+            Object[] finalArgs = new Object[paramTypes.length];
+            if (receiver != null) {
+                finalArgs[0] = receiver;
+            }
+
+            int mask = 0;
+            boolean matched = false;
+
+            if (kotlinParamCount >= baseArgs.length && matchesSlice(paramTypes, offset, baseArgs)) {
+                for (int k = 0; k < baseArgs.length; k++) {
+                    finalArgs[offset + k] = baseArgs[k];
+                }
+                for (int k = baseArgs.length; k < kotlinParamCount; k++) {
+                    finalArgs[offset + k] = getZeroValue(paramTypes[offset + k]);
+                    mask |= (1 << k);
+                }
+                matched = true;
+            } else if (kotlinParamCount >= baseArgs.length + 1
+                    && Context.class.isAssignableFrom(paramTypes[offset])
+                    && matchesSlice(paramTypes, offset + 1, baseArgs)) {
+                finalArgs[offset] = appContext;
+                for (int k = 0; k < baseArgs.length; k++) {
+                    finalArgs[offset + 1 + k] = baseArgs[k];
+                }
+                for (int k = baseArgs.length + 1; k < kotlinParamCount; k++) {
+                    finalArgs[offset + k] = getZeroValue(paramTypes[offset + k]);
+                    mask |= (1 << k);
+                }
+                matched = true;
+            }
+
+            if (!matched) continue;
+
+            finalArgs[maskIdx] = mask;
+            finalArgs[markerIdx] = null;
+
+            BlockingContinuation continuation = null;
+            if (hasCont) {
+                continuation = new BlockingContinuation();
+                finalArgs[paramTypes.length - 1] = continuation;
+            }
+
+            return executeMethod(m, null, finalArgs, continuation);
+        }
+        return NOT_FOUND;
+    }
+
+    private static Object tryInvoke(Object target, Class<?> clazz, String methodName, Context appContext, Object[] baseArgs, boolean mustBeStatic) throws Exception {
+        Method chosen = null;
+        boolean prependContext = false;
 
         for (Method m : clazz.getMethods()) {
             if (!m.getName().equals(methodName)) continue;
             if (mustBeStatic && !Modifier.isStatic(m.getModifiers())) continue;
 
             Class<?>[] paramTypes = m.getParameterTypes();
-            if (paramTypes.length < baseArgs.length) continue;
-            if (!matchesPrefix(paramTypes, baseArgs)) continue;
-
-            if (paramTypes.length == baseArgs.length) {
-                exactSync = m;
-                break;
-            } else if (paramTypes.length == baseArgs.length + 1
-                    && Continuation.class.isAssignableFrom(paramTypes[baseArgs.length])) {
-                exactSuspend = m;
-            } else if (fallbackMatch == null || paramTypes.length < fallbackMatch.getParameterTypes().length) {
-                fallbackMatch = m;
+            if (paramTypes.length >= baseArgs.length && matchesSlice(paramTypes, 0, baseArgs)) {
+                if (chosen == null || paramTypes.length < chosen.getParameterTypes().length) {
+                    chosen = m;
+                    prependContext = false;
+                }
+            } else if (paramTypes.length >= baseArgs.length + 1
+                    && Context.class.isAssignableFrom(paramTypes[0])
+                    && matchesSlice(paramTypes, 1, baseArgs)) {
+                if (chosen == null || paramTypes.length < chosen.getParameterTypes().length) {
+                    chosen = m;
+                    prependContext = true;
+                }
             }
         }
 
-        Method chosen = (exactSync != null) ? exactSync : (exactSuspend != null ? exactSuspend : fallbackMatch);
         if (chosen == null) {
             return NOT_FOUND;
         }
 
         Class<?>[] paramTypes = chosen.getParameterTypes();
         Object[] finalArgs = new Object[paramTypes.length];
-        System.arraycopy(baseArgs, 0, finalArgs, 0, baseArgs.length);
+        int startIdx = 0;
+        if (prependContext) {
+            finalArgs[0] = appContext;
+            startIdx = 1;
+        }
+        System.arraycopy(baseArgs, 0, finalArgs, startIdx, baseArgs.length);
 
         BlockingContinuation continuation = null;
-        for (int i = baseArgs.length; i < paramTypes.length; i++) {
+        for (int i = startIdx + baseArgs.length; i < paramTypes.length; i++) {
             Class<?> pt = paramTypes[i];
             if (Continuation.class.isAssignableFrom(pt)) {
                 continuation = new BlockingContinuation();
                 finalArgs[i] = continuation;
-            } else if (pt == int.class || pt == Integer.class) {
-                finalArgs[i] = 5000;
-            } else if (pt == long.class || pt == Long.class) {
-                finalArgs[i] = 5000L;
-            } else if (pt == boolean.class || pt == Boolean.class) {
-                finalArgs[i] = false;
             } else {
-                finalArgs[i] = null;
+                finalArgs[i] = resolveCustomParam(pt, appContext);
             }
         }
 
+        return executeMethod(chosen, target, finalArgs, continuation);
+    }
+
+    private static Object executeMethod(Method method, Object target, Object[] finalArgs, BlockingContinuation continuation) throws Exception {
         try {
-            Object rawResult = chosen.invoke(target, finalArgs);
+            Object rawResult = method.invoke(target, finalArgs);
             if (continuation != null) {
                 if (rawResult == IntrinsicsKt.getCOROUTINE_SUSPENDED()) {
                     return continuation.awaitResult();
@@ -141,10 +249,67 @@ public final class KadbBridge {
         }
     }
 
-    private static boolean matchesPrefix(Class<?>[] paramTypes, Object[] args) {
+    private static Object resolveCustomParam(Class<?> pt, Context appContext) {
+        if (pt == int.class || pt == Integer.class) return 5000;
+        if (pt == long.class || pt == Long.class) return 5000L;
+        if (pt == boolean.class || pt == Boolean.class) return false;
+        if (Context.class.isAssignableFrom(pt)) return appContext;
+
+        if (appContext != null && pt.getName().endsWith("AdbKeyPair")) {
+            try {
+                File priv = new File(appContext.getFilesDir(), "adbkey");
+                File pub = new File(appContext.getFilesDir(), "adbkey.pub");
+                if (priv.exists() && pub.exists()) {
+                    Object kp = callFactory(pt, "read", new Object[]{priv, pub});
+                    if (kp != null) return kp;
+                }
+                Object kp = callFactory(pt, "generate", new Object[]{priv, pub});
+                if (kp != null) return kp;
+                kp = callFactory(pt, "generate", new Object[0]);
+                if (kp != null) return kp;
+                try {
+                    return pt.getConstructor(File.class, File.class).newInstance(priv, pub);
+                } catch (Exception ignored) {
+                }
+                return pt.getConstructor().newInstance();
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Object callFactory(Class<?> clazz, String name, Object[] args) {
+        try {
+            Object res = tryInvoke(null, clazz, name, null, args, true);
+            if (res != NOT_FOUND && res != null) return res;
+        } catch (Exception ignored) {
+        }
+        try {
+            Field f = clazz.getField("Companion");
+            Object comp = f.get(null);
+            if (comp != null) {
+                Object res = tryInvoke(comp, comp.getClass(), name, null, args, false);
+                if (res != NOT_FOUND && res != null) return res;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static Object getZeroValue(Class<?> pt) {
+        if (pt == int.class) return 0;
+        if (pt == long.class) return 0L;
+        if (pt == boolean.class) return false;
+        if (pt == float.class) return 0f;
+        if (pt == double.class) return 0d;
+        return null;
+    }
+
+    private static boolean matchesSlice(Class<?>[] paramTypes, int startIdx, Object[] args) {
+        if (paramTypes.length < startIdx + args.length) return false;
         for (int i = 0; i < args.length; i++) {
             Object arg = args[i];
-            Class<?> pt = paramTypes[i];
+            Class<?> pt = paramTypes[startIdx + i];
             if (arg == null) continue;
             if (pt == int.class && arg instanceof Integer) continue;
             if (pt == long.class && arg instanceof Long) continue;
